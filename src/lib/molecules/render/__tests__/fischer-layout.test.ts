@@ -174,11 +174,11 @@ describe("drawFischer", () => {
   // the hexes here, the projection must track the palette by reference.
   const OXYGEN_RED = ATOM_COLOR_OXYGEN
   const NEUTRAL_INK = ATOM_COLOR_NEUTRAL
-  /** Layout plumbing shared with production: bond ≈ ARM, ink-to-bond-end gap 2 px. */
-  const ARM_APPROX = 26 * 0.8
-  const BOND_LABEL_GAP = 2
+  /** Layout plumbing shared with production: bond ≈ ARM, ink-to-bond-end gap 3 px. */
+  const ARM_APPROX = 28 * 0.8
+  const BOND_LABEL_GAP = 3
   /** Left-side (HO) ink keeps its own measured adjacency – further out than the right side. */
-  const LEFT_BOND_LABEL_GAP = 6
+  const LEFT_BOND_LABEL_GAP = 7
 
   interface Glyph {
     text: string
@@ -230,14 +230,14 @@ describe("drawFischer", () => {
     const terminalCs = glyphs.filter((glyph) => glyph.text === "C")
     expect(terminalCs).toHaveLength(2)
     for (const glyph of terminalCs) {
-      expect(Math.abs(glyph.x - (spineX - 4))).toBeLessThan(0.01)
+      expect(Math.abs(glyph.x - (spineX - 5))).toBeLessThan(0.01)
     }
 
     // The "2" is a real subscript: smaller font and dropped below its siblings.
     const twos = glyphs.filter((glyph) => glyph.text === "2")
     expect(twos).toHaveLength(1)
-    expect(twos[0].fontSize).toBeLessThan(16)
-    const siblingRowGlyphs = glyphs.filter((glyph) => glyph.y === twos[0].y - 5)
+    expect(twos[0].fontSize).toBeLessThan(20)
+    const siblingRowGlyphs = glyphs.filter((glyph) => glyph.y === twos[0].y - 7)
     expect(siblingRowGlyphs.length, "CH2OH row carries its siblings").toBeGreaterThanOrEqual(4)
 
     // Terminal labels hug the chain: top row above every crossing, bottom row below.
@@ -284,8 +284,8 @@ describe("drawFischer", () => {
       for (const pair of [left, right]) {
         for (let index = 0; index + 1 < pair.length; index += 1) {
           const step = pair[index + 1].x - pair[index].x
-          expect(step, "one full letter slot between adjacent letters").toBeGreaterThan(9)
-          expect(step).toBeLessThan(11)
+          expect(step, "one full letter slot between adjacent letters").toBeGreaterThan(12)
+          expect(step).toBeLessThan(14)
         }
       }
     }
@@ -293,7 +293,7 @@ describe("drawFischer", () => {
     expect(rightPairRows, "glucose carries the three right-side OH pairs").toBe(3)
 
     // Adjacent-to-bond placement like the rest of the app: on the right the
-    // O begins 2 px past the bond end; on the left the O's ink ends 2 px from
+    // O begins 3 px past the bond end; on the left the O's ink ends 7 px from
     // it – letters nearly touch their bond, never float away.
     for (const rowY of uniqueRowYs) {
       const row = glyphs.filter((glyph) => Math.abs(glyph.y - rowY) < 0.01)
@@ -307,8 +307,8 @@ describe("drawFischer", () => {
       const leftO = row.find((glyph) => glyph.text === "O" && glyph.x < spineX)
       if (leftO !== undefined) {
         expect(
-          Math.abs(spineX - ARM_APPROX - LEFT_BOND_LABEL_GAP - leftO.x - 8),
-          "left-side O keeps its six pixels of room",
+          Math.abs(spineX - ARM_APPROX - LEFT_BOND_LABEL_GAP - leftO.x - 10),
+          "left-side O keeps its seven pixels of room",
         ).toBeLessThan(0.01)
       }
     }

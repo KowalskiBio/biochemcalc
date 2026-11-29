@@ -41,21 +41,29 @@ export interface FischerRecognition {
   slots: FischerSpineSlot[]
 }
 
-/** Mirrors the constants of the declarative projection renderer. */
-const BOND = 26
-const PADDING = 14
-const TEXT_HEIGHT = 20
-/** Visible letter size – sized to the 1.5-bond spine step so letters read at
- * the same ink-to-bond ratio as the RDKit skeletal depictions. */
-const FONT_SIZE = 16
+/**
+ * Mirrors the constants of the declarative projection renderer. The bond
+ * unit matches the app's canonical RDKit bond length (28 px). The stroke
+ * and letters sit ABOVE RDKit's intrinsic 2 px / 16 px on purpose: a Fischer
+ * fills its square with a much smaller fill scale than the compact ring
+ * depictions get (a 6-slot chain lands around 1.0), so the heavier intrinsic
+ * ink is what puts the rendered weights at parity with them.
+ */
+const BOND = 28
+const PADDING = 16
+const TEXT_HEIGHT = 24
+/** Visible letter size – cap ≈ 14 px, matching the RDKit depictions' label
+ * presence once the projection is sized into its square. */
+const FONT_SIZE = 20
 /**
  * Per-letter slot and ink width at FONT_SIZE, so the runs of one label keep
- * the same breathing room the RDKit depictions give adjacent letters.
+ * the same breathing room the RDKit depictions give adjacent letters – one
+ * extra px over the raw ink keeps the H/O pairs from crowding.
  */
-const LETTER_STEP = 10
-const LETTER_INK = 8
+const LETTER_STEP = 13
+const LETTER_INK = 10
 /** The carbonyl-of-subscript "2" gets a slightly narrower advance. */
-const SUBSCRIPT_ADVANCE = 7
+const SUBSCRIPT_ADVANCE = 9
 
 /** Max chain carbons we accept as an open-chain sugar (aldoses to octoses). */
 const MAX_CHAIN_CARBONS = 10
@@ -493,7 +501,7 @@ function recognizeAlditol(
   return null
 }
 
-const STROKE_WIDTH = 1.5
+const STROKE_WIDTH = 2.4
 const BOLD_STROKE_WIDTH = STROKE_WIDTH * 2.2
 
 // Atom colours (ATOM_COLOR_OXYGEN / ATOM_COLOR_NEUTRAL) come from the shared
@@ -526,16 +534,16 @@ export function drawingToSvg(drawing: ProjectionDrawing): string {
 }
 
 /** Subscript digits sit this many px below the label baseline. */
-const SUBSCRIPT_DROP = 5
-const SUBSCRIPT_SIZE = 12
+const SUBSCRIPT_DROP = 7
+const SUBSCRIPT_SIZE = 14
 
 /** Ink-to-bond-end adjacency for right-side (OH) labels – they nearly touch
  * their bond, matching the RDKit depictions. */
-const BOND_LABEL_GAP = 2
+const BOND_LABEL_GAP = 3
 /** Left-side (HO) labels sit a little further out – they read better with
  * extra room on the bond side and there is no handed-count of the bond ending
  * against the outer H that would argue for the same tightness. */
-const LEFT_BOND_LABEL_GAP = 6
+const LEFT_BOND_LABEL_GAP = 7
 
 interface TextRun {
   text: string
@@ -545,8 +553,9 @@ interface TextRun {
   fontSize?: number
 }
 
-/** Vertical spacing between two spine slots. */
-const SPINE_STEP = BOND * 1.5
+/** Vertical spacing between two spine slots – 1.3 bonds keeps the textbook
+ * Fischer rhythm while the tall aspect still fits square canvases well. */
+const SPINE_STEP = BOND * 1.3
 /** Horizontal arm length from the spine to a side label zone. */
 const ARM = BOND * 0.8
 

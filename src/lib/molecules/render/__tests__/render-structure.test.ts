@@ -355,8 +355,8 @@ describe("Fischer projections", () => {
 
   it("raises letters onto their bond's vertical midline (optical offset used by everything else)", () => {
     const { svg } = render(OPEN_GLUCOSE)
-    // dy = −0.1 · font-size per letter class: cap letters get −1.60 at the
-    // 16 px base size, the subscript "2" gets −1.20 at its 12 px size – the
+    // dy = −0.1 · font-size per letter class: cap letters get −2.00 at the
+    // 20 px base size, the subscript "2" gets −1.40 at its 14 px size – the
     // ink's optical midpoint then lines up with the horizontal bond instead of
     // hanging slightly below it as plain `dominant-baseline: central` leaves it.
     const capLetters = Array.from(svg.querySelectorAll("text")).filter(
@@ -365,12 +365,12 @@ describe("Fischer projections", () => {
     expect(capLetters.length).toBeGreaterThan(0)
     for (const node of capLetters) {
       const dy = Number(node.getAttribute("dy"))
-      expect(Math.abs(dy + 1.6), "dy ≈ −0.1 × 16").toBeLessThan(0.001)
+      expect(Math.abs(dy + 2.0), "dy ≈ −0.1 × 20").toBeLessThan(0.001)
     }
     const subscript = Array.from(svg.querySelectorAll("text")).find(
       (node) => node.textContent === "2",
     )
-    expect(Math.abs(Number(subscript?.getAttribute("dy")) + 1.2)).toBeLessThan(0.001)
+    expect(Math.abs(Number(subscript?.getAttribute("dy")) + 1.4)).toBeLessThan(0.001)
   })
 
   it("suppresses the Fischer projection when fischer is false", () => {

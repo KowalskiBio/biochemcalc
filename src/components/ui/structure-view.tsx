@@ -85,16 +85,22 @@ export interface StructureViewProps {
  * (`absolute inset-0` on the wrapper) keeps covering the drawing. The width
  * cap is `maxWidth` or the parent container's width at draw time (fallback
  * 640 px); the height cap is 70% of the viewport (fallback 560).
+ *
+ * `preferViewBox` (Fischer projections) measures the natural size from the
+ * padded viewBox instead of the ink bbox: the padding is part of the layout,
+ * so sizing the element to the ink box while keeping the padded viewBox
+ * would scale the whole projection back down inside its element.
  */
 function applyGrowBounds(
   wrapper: HTMLDivElement | null,
   svg: SVGSVGElement,
   size: number,
   maxWidth?: number,
+  preferViewBox = false,
 ): void {
   let vbw = 0
   let vbh = 0
-  if (typeof svg.getBBox === "function") {
+  if (!preferViewBox && typeof svg.getBBox === "function") {
     try {
       const box = svg.getBBox()
       vbw = box.width
@@ -258,7 +264,9 @@ function SmilesStructureView({
     onValidityChange?.(true)
     if (grow) {
       // Fully drawn (labels included): adaptive sizing can measure it.
-      applyGrowBounds(wrapper, svg, size, maxWidth)
+      // Fischer projections fill the square like every other depiction, but
+      // their natural measure is the padded viewBox (see applyGrowBounds).
+      applyGrowBounds(wrapper, svg, size, maxWidth, rendered.recognized === "fischer")
     }
     // onValidityChange is intentionally not a dependency: its identity can
     // change per parent render, and only real inputs should trigger a redraw.
