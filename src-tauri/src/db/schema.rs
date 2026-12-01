@@ -4982,10 +4982,21 @@ mod tests {
             .expect("user exists")
         };
         assert_eq!(row("calc"), ("both".into(), Some("calculations".into()), 1));
-        assert_eq!(row("calc-chose"), ("both".into(), Some("calculations".into()), 1));
-        assert_eq!(row("bio"), ("biomolecules".into(), None, 0), "bio-only untouched");
+        assert_eq!(
+            row("calc-chose"),
+            ("both".into(), Some("calculations".into()), 1)
+        );
+        assert_eq!(
+            row("bio"),
+            ("biomolecules".into(), None, 0),
+            "bio-only untouched"
+        );
         assert_eq!(row("both"), ("both".into(), Some("biomolecules".into()), 0));
-        assert_eq!(row("teacher"), ("calculations".into(), None, 0), "teachers untouched");
+        assert_eq!(
+            row("teacher"),
+            ("calculations".into(), None, 0),
+            "teachers untouched"
+        );
 
         // Re-running is harmless: no duplicate notices, nothing else moves.
         apply_migration_v67(&conn).expect("v67 replay");

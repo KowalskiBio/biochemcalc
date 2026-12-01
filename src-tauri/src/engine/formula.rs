@@ -739,6 +739,7 @@ mod tests {
     }
 
     #[test]
+    #[allow(clippy::approx_constant)] // 6.28 is 3.14 * 2 here, not TAU
     fn czech_decimal_comma() {
         assert!(
             (evaluate("3,14 * 2", &HashMap::new(), &HashMap::new()).unwrap() - 6.28).abs() < 1e-10

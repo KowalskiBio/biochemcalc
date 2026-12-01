@@ -6019,7 +6019,10 @@ mod tests {
             bio[0].test.assigned_codes.is_none(),
             "the audience is teacher-only"
         );
-        assert!(bio[0].test.seed.is_none(), "students only get an attempt seed");
+        assert!(
+            bio[0].test.seed.is_none(),
+            "students only get an attempt seed"
+        );
 
         let pep = do_list_available_peptidovka_tests(&conn, &student).expect("pep list");
         assert_eq!(pep.len(), 1);
@@ -6028,6 +6031,9 @@ mod tests {
             pep[0].test.assigned_codes.is_none(),
             "the audience is teacher-only"
         );
-        assert!(pep[0].test.seed.is_none(), "students only get an attempt seed");
+        assert!(
+            pep[0].test.seed.is_none(),
+            "students only get an attempt seed"
+        );
     }
 }

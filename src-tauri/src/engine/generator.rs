@@ -2699,8 +2699,14 @@ mod tests {
     /// there is no closed-mode equivalent.
     #[test]
     fn open_interval_width_follows_difficulty() {
-        let constraint =
-            ResultConstraint::new(Uuid::new_v4(), None, None, None, None, ConstraintType::Range);
+        let constraint = ResultConstraint::new(
+            Uuid::new_v4(),
+            None,
+            None,
+            None,
+            None,
+            ConstraintType::Range,
+        );
         let correct = 100.0;
 
         for (difficulty, expected_half_width) in [
@@ -2727,8 +2733,14 @@ mod tests {
     /// narrower than `medium` anywhere below 0.1.
     #[test]
     fn open_interval_width_follows_difficulty_for_small_answers() {
-        let constraint =
-            ResultConstraint::new(Uuid::new_v4(), None, None, None, None, ConstraintType::Range);
+        let constraint = ResultConstraint::new(
+            Uuid::new_v4(),
+            None,
+            None,
+            None,
+            None,
+            ConstraintType::Range,
+        );
 
         for correct in [0.05_f64, 0.0025, 3.44e-22] {
             for (difficulty, fraction) in [
@@ -2755,8 +2767,14 @@ mod tests {
     /// fallback width rather than a degenerate zero-wide interval.
     #[test]
     fn open_interval_falls_back_to_an_absolute_width_for_a_zero_answer() {
-        let constraint =
-            ResultConstraint::new(Uuid::new_v4(), None, None, None, None, ConstraintType::Range);
+        let constraint = ResultConstraint::new(
+            Uuid::new_v4(),
+            None,
+            None,
+            None,
+            None,
+            ConstraintType::Range,
+        );
         let (lo, hi) = open_interval(0.0, &constraint, "hard", None);
         assert!(
             (lo + ZERO_ANSWER_HALF_WIDTH).abs() < 1e-12,
@@ -2773,16 +2791,28 @@ mod tests {
     #[test]
     fn open_interval_precedence_sd_then_override_then_difficulty() {
         // A 2.5 percent SD on a 100 answer outranks both.
-        let with_sd =
-            ResultConstraint::new(Uuid::new_v4(), None, None, Some(2.5), None, ConstraintType::Sd);
+        let with_sd = ResultConstraint::new(
+            Uuid::new_v4(),
+            None,
+            None,
+            Some(2.5),
+            None,
+            ConstraintType::Sd,
+        );
         let (lo, hi) = open_interval(100.0, &with_sd, "hard", Some(0.40));
         assert!(
             (lo - 97.5).abs() < 1e-9 && (hi - 102.5).abs() < 1e-9,
             "SD must win: [{lo}, {hi}]"
         );
 
-        let plain =
-            ResultConstraint::new(Uuid::new_v4(), None, None, None, None, ConstraintType::Range);
+        let plain = ResultConstraint::new(
+            Uuid::new_v4(),
+            None,
+            None,
+            None,
+            None,
+            ConstraintType::Range,
+        );
         let (lo, hi) = open_interval(0.05, &plain, "hard", Some(0.40));
         assert!(
             ((hi - lo) / 2.0 - 0.02).abs() < 1e-12,
@@ -2804,8 +2834,14 @@ mod tests {
     /// tolerance, and the difficulty spread takes over.
     #[test]
     fn an_sd_of_100_percent_or_more_falls_back_to_the_difficulty_spread() {
-        let constraint =
-            ResultConstraint::new(Uuid::new_v4(), None, None, Some(100.0), None, ConstraintType::Sd);
+        let constraint = ResultConstraint::new(
+            Uuid::new_v4(),
+            None,
+            None,
+            Some(100.0),
+            None,
+            ConstraintType::Sd,
+        );
 
         // w = 317 / (317 + 854)
         let w = 317.0 / 1171.0;
@@ -2837,8 +2873,14 @@ mod tests {
     /// however narrow.
     #[test]
     fn an_sd_below_100_percent_is_still_honored_in_full() {
-        let constraint =
-            ResultConstraint::new(Uuid::new_v4(), None, None, Some(10.0), None, ConstraintType::Sd);
+        let constraint = ResultConstraint::new(
+            Uuid::new_v4(),
+            None,
+            None,
+            Some(10.0),
+            None,
+            ConstraintType::Sd,
+        );
 
         let (lo, hi) = open_interval(213.5, &constraint, "medium", None);
         assert!(
@@ -2859,8 +2901,14 @@ mod tests {
     /// options.
     #[test]
     fn closed_options_for_a_fraction_stay_positive_with_an_oversized_sd() {
-        let constraint =
-            ResultConstraint::new(Uuid::new_v4(), None, None, Some(100.0), None, ConstraintType::Sd);
+        let constraint = ResultConstraint::new(
+            Uuid::new_v4(),
+            None,
+            None,
+            Some(100.0),
+            None,
+            ConstraintType::Sd,
+        );
         let w = 317.0 / 1171.0;
 
         for seed in 0..8u64 {
@@ -2890,8 +2938,14 @@ mod tests {
     /// difficulty-derived width.
     #[test]
     fn open_interval_prefers_explicit_sd_over_difficulty() {
-        let constraint =
-            ResultConstraint::new(Uuid::new_v4(), None, None, Some(2.5), None, ConstraintType::Sd);
+        let constraint = ResultConstraint::new(
+            Uuid::new_v4(),
+            None,
+            None,
+            Some(2.5),
+            None,
+            ConstraintType::Sd,
+        );
         let (lo, hi) = open_interval(100.0, &constraint, "easy", None);
         assert!((lo - 97.5).abs() < 1e-9, "unexpected lower bound {lo}");
         assert!((hi - 102.5).abs() < 1e-9, "unexpected upper bound {hi}");
@@ -4605,8 +4659,14 @@ mod tests {
 
     #[test]
     fn spread_override_loses_to_explicit_sd_allowed() {
-        let constraint =
-            ResultConstraint::new(Uuid::new_v4(), None, None, Some(2.5), None, ConstraintType::Sd);
+        let constraint = ResultConstraint::new(
+            Uuid::new_v4(),
+            None,
+            None,
+            Some(2.5),
+            None,
+            ConstraintType::Sd,
+        );
         let (lo, hi) = open_interval(100.0, &constraint, "easy", Some(0.9));
         assert!(
             (lo - 97.5).abs() < 1e-9,
@@ -4923,7 +4983,8 @@ mod tests {
         // the rounding grid below the default 0.01 display unit.
         let sd_percent = 0.02;
         let window = 123.456 * sd_percent / 100.0;
-        let constraint = make_constraint_typed(None, None, Some(sd_percent), None, ConstraintType::Sd);
+        let constraint =
+            make_constraint_typed(None, None, Some(sd_percent), None, ConstraintType::Sd);
         let correct = 123.456;
         for seed in 0..30u64 {
             let mut rng = StdRng::seed_from_u64(seed);
@@ -4983,7 +5044,8 @@ mod tests {
         // the rounding grid below the default 0.01 display unit.
         let sd_percent = 0.01;
         let window = 123.456 * sd_percent / 100.0;
-        let constraint = make_constraint_typed(None, None, Some(sd_percent), None, ConstraintType::Sd);
+        let constraint =
+            make_constraint_typed(None, None, Some(sd_percent), None, ConstraintType::Sd);
         let correct = 123.456;
         for seed in 0..30u64 {
             let mut rng = StdRng::seed_from_u64(seed);
@@ -5048,7 +5110,8 @@ mod tests {
             );
         }
         // A valid spread_override also beats an invalid persisted sd.
-        let constraint = make_constraint_typed(None, None, Some(f64::NAN), None, ConstraintType::Sd);
+        let constraint =
+            make_constraint_typed(None, None, Some(f64::NAN), None, ConstraintType::Sd);
         let (lo, hi) = open_interval(100.0, &constraint, "medium", Some(0.9));
         assert!((lo - 10.0).abs() < 1e-9, "unexpected lower bound {lo}");
         assert!((hi - 190.0).abs() < 1e-9, "unexpected upper bound {hi}");
@@ -5152,8 +5215,13 @@ mod tests {
         let variables = vec![make_variable("c", 10.0, 99.9, 0.1, 1)];
         let mut constants = HashMap::new();
         constants.insert("Kb".to_string(), 1.77e-5);
-        let constraint =
-            make_constraint_typed(Some(10.0), Some(11.0), Some(10.0), None, ConstraintType::Both);
+        let constraint = make_constraint_typed(
+            Some(10.0),
+            Some(11.0),
+            Some(10.0),
+            None,
+            ConstraintType::Both,
+        );
 
         for seed in 0..10u64 {
             let variant = generate_variant(
@@ -5194,7 +5262,8 @@ mod tests {
         let variables = vec![make_variable("V", 10.0, 100.0, 1.0, 0)];
         let constants = HashMap::new();
         let sd_percent = 0.5;
-        let constraint = make_constraint_typed(None, None, Some(sd_percent), None, ConstraintType::Sd);
+        let constraint =
+            make_constraint_typed(None, None, Some(sd_percent), None, ConstraintType::Sd);
         let targets = vec![
             crate::engine::answer_targets::AnswerTarget {
                 symbol: "n".to_string(),
@@ -5628,7 +5697,8 @@ mod tests {
     fn no_go_zone_keeps_every_distractor_outside_the_forbidden_ring() {
         // Single answer: correct 100, sd 10 % -> window ±10, no-go 4 % ->
         // forbidden ±4, display grid 0.01 (finer than 2*sd/(count+1)).
-        let constraint = make_constraint_typed(None, None, Some(10.0), Some(4.0), ConstraintType::Sd);
+        let constraint =
+            make_constraint_typed(None, None, Some(10.0), Some(4.0), ConstraintType::Sd);
         for seed in 0..64u64 {
             let mut rng = StdRng::seed_from_u64(seed);
             let (options, pos, alt, _sig) = generate_numeric_options(
@@ -5676,7 +5746,8 @@ mod tests {
         // Integers on a 0.01 grid, so the rounded correct is exact and the
         // annulus bound can be asserted without rounding slack.
         let variables = vec![make_variable("V", 40.0, 40.0, 1.0, 0)];
-        let constraint = make_constraint_typed(None, None, Some(10.0), Some(4.0), ConstraintType::Sd);
+        let constraint =
+            make_constraint_typed(None, None, Some(10.0), Some(4.0), ConstraintType::Sd);
         let targets = vec![
             crate::engine::answer_targets::AnswerTarget {
                 symbol: "n".to_string(),
@@ -5711,9 +5782,10 @@ mod tests {
             )
             .unwrap_or_else(|e| panic!("seed {seed}: {e}"));
             let answers = variant.answers_data.as_ref().unwrap();
-            for (answer, correct, no_go_abs, sd_abs) in
-                [(&answers[0], 10.0, 0.4, 1.0), (&answers[1], 250.0, 10.0, 25.0)]
-            {
+            for (answer, correct, no_go_abs, sd_abs) in [
+                (&answers[0], 10.0, 0.4, 1.0),
+                (&answers[1], 250.0, 10.0, 25.0),
+            ] {
                 let options = answer.numeric_options.as_ref().unwrap();
                 assert_eq!(options.len(), 5, "seed {seed}");
                 assert!(
@@ -5772,17 +5844,7 @@ mod tests {
                 for (label, c) in [("none", &unset), ("misconfigured", &constraint)] {
                     let mut rng = StdRng::seed_from_u64(*seed);
                     let (options, pos, alt, _sig) = generate_numeric_options(
-                        7.0,
-                        &decoys,
-                        None,
-                        c,
-                        &mut rng,
-                        "medium",
-                        4,
-                        false,
-                        None,
-                        None,
-                        None,
+                        7.0, &decoys, None, c, &mut rng, "medium", 4, false, None, None, None,
                     )
                     .unwrap();
                     assert_eq!(options, *expected, "{label} no_go {no_go:?}, seed {seed}");
@@ -5824,7 +5886,10 @@ mod tests {
         )
         .expect_err("a no-go ring with 0 slots must fail generation");
         let message = err.to_string();
-        assert!(message.contains("no-go"), "error must name the no-go: {message}");
+        assert!(
+            message.contains("no-go"),
+            "error must name the no-go: {message}"
+        );
         assert!(
             message.contains("resolution 100"),
             "error must name the sig-figs resolution: {message}"

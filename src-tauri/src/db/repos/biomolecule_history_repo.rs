@@ -154,19 +154,24 @@ mod tests {
             )
             .expect("record");
         }
-        assert_eq!(BiomoleculeHistoryRepo::list_all(&conn, 3, 0).expect("page 1").len(), 3);
+        assert_eq!(
+            BiomoleculeHistoryRepo::list_all(&conn, 3, 0)
+                .expect("page 1")
+                .len(),
+            3
+        );
         let second = BiomoleculeHistoryRepo::list_all(&conn, 3, 3).expect("page 2");
         assert_eq!(second.len(), 3);
         assert_eq!(
-            BiomoleculeHistoryRepo::list_all(&conn, 3, 6).expect("page 3").len(),
+            BiomoleculeHistoryRepo::list_all(&conn, 3, 6)
+                .expect("page 3")
+                .len(),
             1
         );
 
         BiomoleculeHistoryRepo::clear_all(&conn).expect("clear");
-        assert!(
-            BiomoleculeHistoryRepo::list_all(&conn, 50, 0)
-                .expect("after clear")
-                .is_empty()
-        );
+        assert!(BiomoleculeHistoryRepo::list_all(&conn, 50, 0)
+            .expect("after clear")
+            .is_empty());
     }
 }
