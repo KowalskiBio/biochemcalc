@@ -1,5 +1,13 @@
 import { type ClassValue, clsx } from "clsx"
-import { twMerge } from "tailwind-merge"
+import { extendTailwindMerge } from "tailwind-merge"
+
+// tailwind-merge 3.7 follows Tailwind v4, where an explicit `leading-*` beats a
+// later font size's own line-height. The components were written for the
+// older rule (a later `text-*` replaces an earlier `leading-*`, e.g. a
+// `text-lg` CardTitle drops the base `leading-none`); keep that layout.
+const twMerge = extendTailwindMerge({
+  extend: { conflictingClassGroups: { "font-size": ["leading"] } },
+})
 
 export function cn(...inputs: ClassValue[]) {
   return twMerge(clsx(inputs))

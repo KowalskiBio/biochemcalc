@@ -24,7 +24,7 @@ import {
 const testStrings = cs.biomolekuly.test
 
 const FOCUS_RING_CLASS =
-  "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2"
+  "focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2"
 
 const TILE_CLASS = cn(
   "flex min-h-[44px] items-center justify-between gap-2 rounded-[4px] border bg-card px-3 py-2 text-left text-sm font-medium",

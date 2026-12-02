@@ -13,7 +13,7 @@ import type { PracticeTopic, StartStreakRunInput, TemplateMode } from "@/lib/typ
 import { cn } from "@/lib/utils"
 
 const FOCUS_RING_CLASS =
-  "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2"
+  "focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2"
 
 const MODES = [
   {

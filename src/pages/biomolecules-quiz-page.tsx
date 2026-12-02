@@ -75,7 +75,7 @@ const PEPTIDOVKA_TOPIC_VALUE = "__peptidovka__"
 const PEPTIDOVKA_MODE: Record<QuizMode, PeptidovkaMode> = { easy: "ucen", hard: "mistr" }
 
 const FOCUS_RING_CLASS =
-  "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2"
+  "focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2"
 
 /** One category's quiz material: its config plus the types each mode can generate. */
 interface CategoryQuizEntry {
