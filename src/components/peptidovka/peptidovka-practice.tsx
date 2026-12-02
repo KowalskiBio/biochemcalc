@@ -17,7 +17,7 @@ const peptidovkaStrings = cs.peptidovka
 const practiceStrings = cs.peptidovka.practice
 
 const FOCUS_RING_CLASS =
-  "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2"
+  "focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2"
 
 /** Czech 1/2–4/5+ plural of "{n} aminokyselin*" for the round micro-label. */
 function aminoAcidCountLabel(count: number): string {

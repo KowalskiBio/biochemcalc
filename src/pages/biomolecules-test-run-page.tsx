@@ -27,7 +27,7 @@ const testyStrings = cs.biomolekuly.testy
 const quizStrings = cs.biomolekuly.quiz
 
 const FOCUS_RING_CLASS =
-  "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2"
+  "focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2"
 
 /** The run state the page owns: one selected option key per question. */
 interface RunState {
