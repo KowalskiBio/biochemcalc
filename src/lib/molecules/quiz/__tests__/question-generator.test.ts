@@ -472,9 +472,9 @@ describe("generic category adapter", () => {
     ...molecule,
   }))
 
-  it("derives letters from abbreviations and predicates from trait values", () => {
+  it("asks no abbreviation questions and derives predicates from trait values", () => {
     const config = requireConfig("vlastni-kategorie", customMolecules)
-    expect(config.molecules.every((molecule) => (molecule.oneLetter ?? "").length > 0)).toBe(true)
+    expect(config.molecules.every((molecule) => molecule.oneLetter === undefined)).toBe(true)
     expect(config.molecules[0].classKey).toBe("hydrophobic")
 
     const predicates = (config.characteristics ?? []).map((def) => def.predicate)
@@ -486,7 +486,8 @@ describe("generic category adapter", () => {
     expect(predicates).not.toContain("polarity:hydrophilic")
 
     const types = availableQuizTypes(config.molecules, config.characteristics)
-    expect(types).toContain("nameToLetter")
+    expect(types).not.toContain("nameToLetter")
+    expect(types).not.toContain("letterToName")
     expect(types).toContain("nameToStructure")
     expect(types).toContain("characteristic")
   })

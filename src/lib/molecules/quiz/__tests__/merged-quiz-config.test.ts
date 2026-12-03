@@ -90,8 +90,8 @@ describe("getMergedQuizConfig", () => {
     // Saccharides have no quiz letters and keep their ring-form grouping.
     expect(glucose.oneLetter).toBeUndefined()
     expect(glucose.classKey).toBe("pyranose")
-    // The generic adapter's abbreviation stays the letter, polarity the class.
-    expect(substanceA.oneLetter).toBe("A")
+    // The generic adapter quizzes no abbreviations; polarity stays the class.
+    expect(substanceA.oneLetter).toBeUndefined()
     expect(substanceA.classKey).toBe("hydrophobic")
   })
 

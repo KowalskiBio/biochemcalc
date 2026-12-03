@@ -3,12 +3,12 @@
 // The molecule library lives in the database; each category's molecules are
 // adapted here into the family-agnostic `QuizMolecule` shape the engine
 // consumes. The two curated categories keep their bespoke setups: amino
-// acids quiz three-letter abbreviations and the eight curated characteristic predicates,
-// nitrogen bases stay limited to name↔structure. Any other (teacher-made)
-// category is adapted generically from its molecules' traits: the
-// `abbreviation` becomes the quiz letter when every molecule has one,
-// `charge` / `polarity` values become characteristic predicates, and the
-// same trait doubles as the same-class distractor grouping.
+// acids quiz three-letter abbreviations and the eight curated characteristic
+// predicates, nitrogen bases stay limited to name↔structure. Any other
+// (teacher-made) category is adapted generically from its molecules' traits:
+// it gets no abbreviation questions (those are amino-acid only), `charge` /
+// `polarity` values become characteristic predicates, and the same trait
+// doubles as the same-class distractor grouping.
 
 import type { Biomolecule } from "@/lib/biomolecules-api"
 import {
@@ -210,26 +210,20 @@ function qualifies(
 }
 
 /**
- * Teacher-made categories: the `abbreviation` doubles as the quiz letter
- * (only when every molecule has one, otherwise letter types stay off), and
- * each present `charge` / `polarity` value yields one characteristic
- * predicate. The polarity (or charge) also groups same-class distractors.
+ * Teacher-made categories: no abbreviation questions at all – those are for
+ * amino acids only (an abbreviation like an E number is not quiz material).
+ * A multi-character abbreviation is still accepted as a typed name answer.
+ * Each present `charge` / `polarity` value yields one characteristic
+ * predicate, and the polarity (or charge) also groups same-class distractors.
  */
 function genericQuizConfig(molecules: Biomolecule[]): CategoryQuizConfig {
-  const everyHasAbbreviation =
-    molecules.length > 0 && molecules.every((molecule) => traitOf(molecule, TRAIT.abbreviation))
   const quizMolecules = molecules.map((molecule) => {
     const abbreviation = traitOf(molecule, TRAIT.abbreviation)
-    const oneLetter = everyHasAbbreviation ? abbreviation : undefined
-    // A multi-character abbreviation that isn't already the quiz letter is an
-    // accepted alternative spelling.
     const abbreviationAlias =
-      abbreviation !== undefined && abbreviation.length > 1 && abbreviation !== oneLetter
-        ? abbreviation
-        : undefined
+      abbreviation !== undefined && abbreviation.length > 1 ? abbreviation : undefined
     return baseQuizMolecule(
       molecule,
-      oneLetter,
+      undefined,
       traitOf(molecule, TRAIT.polarity) ?? traitOf(molecule, TRAIT.charge),
       quizAliases(molecule, abbreviationAlias),
     )
