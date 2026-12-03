@@ -820,7 +820,7 @@ export const cs = {
         "charge:negative": "Která z těchto molekul je při pH 7 záporně nabitá?",
         "deoxy:true": "Která z těchto molekul je deoxysacharid?",
       } as Record<string, string>,
-      instructionLetter: "Odpovězte jednopísmennou zkratkou (např. A, G, Y).",
+      instructionLetter: "Odpovězte zkratkou (např. Ala, Gly, Tyr).",
       instructionName: "Odpovězte názvem (např. Alanin).",
       noTypesHint: "Vyberte alespoň jeden typ otázky.",
       noHardTypesHint: "Tato kategorie nemá žádné typy otázek pro těžkou obtížnost.",

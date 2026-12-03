@@ -244,10 +244,10 @@ describe("special amino acids (specialni-aminokyseliny)", () => {
     return config
   }
 
-  it("quizzes with letters and one form: sec is U, pyl is O", () => {
+  it("quizzes the three-letter abbreviation, not the one-letter code: Sec, Pyl", () => {
     const config = specialConfig()
-    expect(config.molecules.find((m) => m.id === "sec")?.oneLetter).toBe("U")
-    expect(config.molecules.find((m) => m.id === "pyl")?.oneLetter).toBe("O")
+    expect(config.molecules.find((m) => m.id === "sec")?.oneLetter).toBe("Sec")
+    expect(config.molecules.find((m) => m.id === "pyl")?.oneLetter).toBe("Pyl")
   })
 
   it("matches the polarity axis like the canonical acids (sec nonpolar, pyl polar)", () => {
