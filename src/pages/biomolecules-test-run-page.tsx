@@ -14,9 +14,8 @@ import type {
   QuizQuestion,
 } from "@/lib/molecules/quiz/question-generator"
 import {
-  generateTestSession,
+  generateTaggedTestSession,
   questionFingerprints,
-  tagTestQuestions,
   testQuestionPool,
 } from "@/lib/molecules/test"
 import { autoSubmitMarginMs, formatCountdown, remainingTimeMs } from "@/lib/test-clock"
@@ -287,8 +286,8 @@ export function BiomoleculesTestRunPage() {
   useEffect(() => {
     if (!loaded || test === null || attempt === null || prepared !== null) return
     if (attempt.submittedAt !== null) return // the redirect effect handles it
-    const questions = generateTestSession(test, attempt.seed, allMolecules)
-    if (questions === null || questions.length === 0) {
+    const tagged = generateTaggedTestSession(test, attempt.seed, allMolecules)
+    if (tagged === null || tagged.length === 0) {
       setPrepared({
         questions: [],
         fingerprints: [],
@@ -297,7 +296,6 @@ export function BiomoleculesTestRunPage() {
       })
       return
     }
-    const tagged = tagTestQuestions(questions, attempt.seed)
     const fingerprints = questionFingerprints(
       tagged,
       testQuestionPool(test, allMolecules)?.molecules ?? [],

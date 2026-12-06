@@ -3,6 +3,7 @@ import { useEffect, useMemo, useReducer, useRef, useState } from "react"
 import { Link, Navigate, useParams } from "react-router-dom"
 
 import { BiomoleculeReportQuestionDialog } from "@/components/biomolecules/report-question-dialog"
+import { StructureAutopsy } from "@/components/biomolecules/structure-autopsy"
 import { PeptidovkaPractice } from "@/components/peptidovka/peptidovka-practice"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
@@ -566,7 +567,14 @@ function QuestionScreen({
   // Both modes land on an option key – easy mode's is the tapped option,
   // hard mode's is the verdict-mapped one – so one lookup grades any answer.
   const selectedOption = question.options.find((o) => o.key === selectedKey)
+  const correctOption = question.options.find((option) => option.correct)
   const wasCorrect = answered && selectedOption?.correct === true
+  const showAutopsy =
+    answered &&
+    !wasCorrect &&
+    mode === "easy" &&
+    selectedOption?.display === "structure" &&
+    correctOption?.display === "structure"
 
   return (
     <div className="mx-auto w-full max-w-2xl space-y-6">
@@ -605,6 +613,13 @@ function QuestionScreen({
             onSubmit={onOpenSubmit}
           />
         </div>
+      ) : showAutopsy && selectedOption && correctOption ? (
+        <StructureAutopsy
+          selected={selectedOption}
+          correct={correctOption}
+          selectedName={optionLabel(molecules, selectedOption)}
+          correctName={optionLabel(molecules, correctOption)}
+        />
       ) : (
         <div
           className={cn(
@@ -638,6 +653,14 @@ function QuestionScreen({
             >
               {wasCorrect ? quizStrings.correct : quizStrings.incorrect}
             </p>
+            {mode === "easy" && !wasCorrect && selectedOption && !showAutopsy && (
+              <p className="text-sm text-muted-foreground">
+                {quizStrings.yourAnswerWas.replace(
+                  "{answer}",
+                  stripRichMarkup(optionLabel(molecules, selectedOption)),
+                )}
+              </p>
+            )}
             {mode === "hard" && !wasCorrect && (
               <p className="text-sm text-muted-foreground">
                 {quizStrings.correctAnswerWas.replace(

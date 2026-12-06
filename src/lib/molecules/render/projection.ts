@@ -7,6 +7,7 @@
 // substituent bonds labelled by a declarative spec.
 
 import { haworthPolygon } from "@/lib/molecules/render/haworth-polygon"
+import { projectionSubstituentKey } from "@/lib/molecules/render/projection-diff"
 //
 // The spec is the source of truth for stereochemistry (see `HaworthSpec`):
 // alpha/beta anomers and D/L series are *consequences* of the declared
@@ -40,7 +41,16 @@ export interface HaworthSpec {
 export type ProjectionSpec = HaworthSpec
 
 export type DrawingElement =
-  | { kind: "line"; x1: number; y1: number; x2: number; y2: number; bold?: boolean }
+  | {
+      kind: "line"
+      x1: number
+      y1: number
+      x2: number
+      y2: number
+      bold?: boolean
+      /** Semantic ring/substituent identity used only by comparison views. */
+      diffKey?: string
+    }
   | {
       kind: "text"
       x: number
@@ -51,6 +61,8 @@ export type DrawingElement =
       fill?: string
       /** Baseline font size in px (smaller values render as subscripts). */
       fontSize?: number
+      /** Semantic ring/substituent identity used only by comparison views. */
+      diffKey?: string
     }
 
 export interface ProjectionDrawing {
@@ -351,12 +363,27 @@ function buildElements(spec: ProjectionSpec): DrawingElement[] {
       Math.abs(next.pt.y - maxY) < 0.01 &&
       !current.isOxygen &&
       !next.isOxygen
-    elements.push({ kind: "line", x1: from.x, y1: from.y, x2: to.x, y2: to.y, bold })
+    elements.push({
+      kind: "line",
+      x1: from.x,
+      y1: from.y,
+      x2: to.x,
+      y2: to.y,
+      bold,
+      diffKey: "ring",
+    })
   }
 
   const oxygen = vertices.find((vertex) => vertex.isOxygen)
   if (oxygen !== undefined) {
-    elements.push({ kind: "text", x: oxygen.pt.x, y: oxygen.pt.y, text: "O", anchor: "middle" })
+    elements.push({
+      kind: "text",
+      x: oxygen.pt.x,
+      y: oxygen.pt.y,
+      text: "O",
+      anchor: "middle",
+      diffKey: "ring",
+    })
   }
 
   const positions = ringAtomPositions(spec)
@@ -409,7 +436,8 @@ function buildElements(spec: ProjectionSpec): DrawingElement[] {
     }
     const direction = substituent.side === "up" ? -1 : 1
     const endY = base.y + direction * (direction < 0 ? BOND * UP_BOND_FACTOR : BOND)
-    elements.push({ kind: "line", x1: base.x, y1: base.y, x2: base.x, y2: endY })
+    const diffKey = projectionSubstituentKey(substituent)
+    elements.push({ kind: "line", x1: base.x, y1: base.y, x2: base.x, y2: endY, diffKey })
     const label = ohPlacement(substituent.group, base.x, ringCentroid.x)
     elements.push({
       kind: "text",
@@ -417,6 +445,7 @@ function buildElements(spec: ProjectionSpec): DrawingElement[] {
       y: endY + direction * HYDROGEN_PAD,
       text: label.text,
       anchor: label.anchor,
+      diffKey,
     })
   }
 

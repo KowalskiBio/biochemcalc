@@ -21,6 +21,7 @@ import {
   type GenerateQuizConfig,
   generatableQuizTypes,
   generateQuizSession,
+  isQuizTargetEligible,
   type QuizMolecule,
   type QuizPair,
   type QuizQuestion,
@@ -164,7 +165,7 @@ export function enumerateTestPairs(
   const pairs: QuizPair[] = []
   for (const molecule of molecules) {
     for (const type of generatable) {
-      pairs.push({ molecule, type })
+      if (isQuizTargetEligible(type, molecule)) pairs.push({ molecule, type })
     }
   }
   return pairs
@@ -225,6 +226,20 @@ export function generateTestSession(
 /** Tag a generated batch with the ids submitted answers are matched by. */
 export function tagTestQuestions(questions: QuizQuestion[], attemptSeed: number): QuizQuestion[] {
   return questions.map((question, index) => ({ ...question, uid: `${attemptSeed}-${index}` }))
+}
+
+/**
+ * Generate the exact batch used by both a live run and a reopened review.
+ * Keeping generation and UID tagging together prevents stored selections from
+ * becoming unmatchable on the review path.
+ */
+export function generateTaggedTestSession(
+  test: Pick<BiomoleculeTest, "categorySlugs" | "moleculeIds" | "questionTypes" | "questionCount">,
+  attemptSeed: number,
+  molecules: Biomolecule[],
+): QuizQuestion[] | null {
+  const questions = generateTestSession(test, attemptSeed, molecules)
+  return questions === null ? null : tagTestQuestions(questions, attemptSeed)
 }
 
 /**

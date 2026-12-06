@@ -4,6 +4,7 @@ import {
   type BiomoleculeTest,
   enumerateTestPairs,
   generatableTestTypes,
+  generateTaggedTestSession,
   generateTestSession,
   questionFingerprints,
   regradeTestAttempt,
@@ -229,6 +230,46 @@ describe("generateTestSession", () => {
     )
     for (const question of questions) {
       expect(allowed.has(pairIdentity(question))).toBe(true)
+    }
+  })
+})
+
+describe("enumerateTestPairs in mixed pools", () => {
+  it("enumerates abbreviation pairs only for eligible amino acids", () => {
+    const molecules = [
+      { id: "aa-a", name: "A", smiles: "CC", oneLetter: "Ala" },
+      { id: "aa-g", name: "G", smiles: "CN", oneLetter: "Gly" },
+      { id: "generic", name: "E300", smiles: "CO" },
+    ]
+    const pairs = enumerateTestPairs(molecules, undefined, ["nameToLetter"])
+    expect(pairs.map((pair) => pair.molecule.id)).toEqual(["aa-a", "aa-g"])
+  })
+})
+
+describe("generateTaggedTestSession", () => {
+  it("restores stored wrong selections by UID on the reopened review path", () => {
+    const test = makeTest({ questionTypes: ["nameToStructure"] })
+    const seed = 99
+    const served = generateTaggedTestSession(test, seed, TEST_AMINO_ACIDS)
+    expect(served).not.toBeNull()
+    if (served === null) return
+    const stored = new Map(
+      served.map((question) => [
+        question.uid,
+        question.options.find((option) => !option.correct)?.key ?? null,
+      ]),
+    )
+
+    const reopened = generateTaggedTestSession(test, seed, TEST_AMINO_ACIDS)
+    expect(reopened).not.toBeNull()
+    if (reopened === null) return
+    expect(reopened.map((question) => question.uid)).toEqual(served.map((question) => question.uid))
+    for (const question of reopened) {
+      const selectedKey = stored.get(question.uid) ?? null
+      const selected = question.options.find((option) => option.key === selectedKey)
+      expect(selected).toBeDefined()
+      expect(selected?.correct).toBe(false)
+      expect(selected?.display).toBe("structure")
     }
   })
 })

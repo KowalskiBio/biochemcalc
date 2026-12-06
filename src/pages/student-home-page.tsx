@@ -9,6 +9,7 @@ import {
   useAssignedTests,
   useOpenAssignedTest,
 } from "@/components/biomolecules/assigned-tests"
+import { MoleculeFacts } from "@/components/biomolecules/molecule-facts"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card"
@@ -425,7 +426,7 @@ function MoleculeOfDay({ canBrowse }: { canBrowse: boolean }) {
 
   const abbreviation = molecule ? traitOf(molecule, TRAIT.abbreviation) : undefined
   const oneLetter = molecule ? traitOf(molecule, TRAIT.oneLetter) : undefined
-  const fact = molecule ? moleculeFacts(molecule)[0] : undefined
+  const facts = molecule ? moleculeFacts(molecule) : []
   const code = [abbreviation, oneLetter].filter(Boolean).join(" · ")
   const haworthOk = molecule?.haworth ?? true
   const projection = useMemo(
@@ -473,11 +474,7 @@ function MoleculeOfDay({ canBrowse }: { canBrowse: boolean }) {
                 title={molecule.name}
               />
             </div>
-            {fact && (
-              <p className="text-sm leading-relaxed text-muted-foreground">
-                <RichText text={fact} />
-              </p>
-            )}
+            <MoleculeFacts facts={facts} />
             {canBrowse && (
               <Button variant="outline" size="sm" asChild>
                 <Link to={`/biomolekuly/${molecule.categorySlug}`}>

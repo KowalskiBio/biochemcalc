@@ -1,6 +1,7 @@
 import { ArrowLeft } from "lucide-react"
 import { Link, useLocation } from "react-router-dom"
 
+import { StructureAutopsy } from "@/components/biomolecules/structure-autopsy"
 import { Button } from "@/components/ui/button"
 import { RichText } from "@/components/ui/rich-text"
 import { StructureView } from "@/components/ui/structure-view"
@@ -11,7 +12,7 @@ import type {
   QuizOption,
   QuizQuestion,
 } from "@/lib/molecules/quiz/question-generator"
-import { generateTestSession, testQuestionPool } from "@/lib/molecules/test"
+import { generateTaggedTestSession, testQuestionPool } from "@/lib/molecules/test"
 import { useBiomoleculeDataLoaded, useBiomoleculeDataStore } from "@/stores/biomolecule-data-store"
 
 const testyStrings = cs.biomolekuly.testy
@@ -92,7 +93,7 @@ export function BiomoleculesTestResultPage() {
   // the student chose next to the correct options.
   let regenerated: QuizQuestion[] | null = null
   if (loaded && test !== null && review === null && attempt !== null) {
-    regenerated = generateTestSession(test, attempt.seed, allMolecules)
+    regenerated = generateTaggedTestSession(test, attempt.seed, allMolecules)
   }
 
   if (!loaded || view === null || test === null || attempt === null) {
@@ -222,85 +223,107 @@ export function BiomoleculesTestResultPage() {
               <p className="text-sm text-muted-foreground">{testyStrings.reviewWithoutChoices}</p>
             )}
             <ol className="space-y-4">
-              {reviewRows.map((row, index) => (
-                <li key={row.question.uid ?? index} className="rounded-[4px] border p-4">
-                  <div className="flex items-center justify-between gap-3">
-                    <p className="font-mono text-[10px] uppercase tracking-wider text-muted-foreground">
-                      {testyStrings.questionNumber.replace("{number}", String(index + 1))} ·{" "}
-                      {quizStrings.types[row.question.type as keyof typeof quizStrings.types] ??
-                        row.question.type}
-                    </p>
-                    {row.verdict !== undefined && (
-                      <span
-                        className={
-                          row.verdict
-                            ? "font-mono tabular text-xs font-semibold text-accent"
-                            : "font-mono tabular text-xs font-semibold text-destructive"
-                        }
-                      >
-                        {row.verdict ? quizStrings.correct : quizStrings.incorrect}
-                      </span>
-                    )}
-                  </div>
-                  <div className="mt-2">
-                    <PromptReview prompt={row.question.prompt} monochrome={test.monochrome} />
-                  </div>
-                  <ul className="mt-3 space-y-1.5">
-                    {row.question.options.map((option) => {
-                      const picked = row.selectedKey === option.key
-                      if (option.display === "structure") {
-                        return (
-                          <li key={option.key} className="flex items-center justify-center">
-                            <div
-                              className={`rounded-[4px] border p-2 ${
+              {reviewRows.map((row, index) => {
+                const selectedOption = row.question.options.find(
+                  (option) => option.key === row.selectedKey,
+                )
+                const correctOption = row.question.options.find((option) => option.correct)
+                const showAutopsy =
+                  row.verdict === false &&
+                  selectedOption?.display === "structure" &&
+                  correctOption?.display === "structure"
+                return (
+                  <li key={row.question.uid ?? index} className="rounded-[4px] border p-4">
+                    <div className="flex items-center justify-between gap-3">
+                      <p className="font-mono text-[10px] uppercase tracking-wider text-muted-foreground">
+                        {testyStrings.questionNumber.replace("{number}", String(index + 1))} ·{" "}
+                        {quizStrings.types[row.question.type as keyof typeof quizStrings.types] ??
+                          row.question.type}
+                      </p>
+                      {row.verdict !== undefined && (
+                        <span
+                          className={
+                            row.verdict
+                              ? "font-mono tabular text-xs font-semibold text-accent"
+                              : "font-mono tabular text-xs font-semibold text-destructive"
+                          }
+                        >
+                          {row.verdict ? quizStrings.correct : quizStrings.incorrect}
+                        </span>
+                      )}
+                    </div>
+                    <div className="mt-2">
+                      <PromptReview prompt={row.question.prompt} monochrome={test.monochrome} />
+                    </div>
+                    {showAutopsy && selectedOption && correctOption ? (
+                      <div className="mt-3">
+                        <StructureAutopsy
+                          selected={selectedOption}
+                          correct={correctOption}
+                          selectedName={optionLabel(molecules, selectedOption)}
+                          correctName={optionLabel(molecules, correctOption)}
+                          size={140}
+                        />
+                      </div>
+                    ) : (
+                      <ul className="mt-3 space-y-1.5">
+                        {row.question.options.map((option) => {
+                          const picked = row.selectedKey === option.key
+                          if (option.display === "structure") {
+                            return (
+                              <li key={option.key} className="flex items-center justify-center">
+                                <div
+                                  className={`rounded-[4px] border p-2 ${
+                                    option.correct
+                                      ? "border-accent"
+                                      : picked
+                                        ? "border-destructive"
+                                        : "border-border opacity-60"
+                                  }`}
+                                >
+                                  <StructureView
+                                    smiles={option.smiles ?? ""}
+                                    projection={option.projection}
+                                    haworth={option.haworth ?? true}
+                                    fischer={option.fischer ?? true}
+                                    orientationDeg={option.orientationDeg}
+                                    size={130}
+                                    monochrome={test.monochrome}
+                                  />
+                                </div>
+                              </li>
+                            )
+                          }
+                          return (
+                            <li
+                              key={option.key}
+                              className={`flex items-center gap-2 rounded-[4px] border px-3 py-1.5 text-sm ${
                                 option.correct
-                                  ? "border-accent"
+                                  ? "border-accent/60 bg-accent/5 text-accent"
                                   : picked
-                                    ? "border-destructive"
-                                    : "border-border opacity-60"
+                                    ? "border-destructive/60 bg-destructive/5 text-destructive"
+                                    : "border-border text-muted-foreground"
                               }`}
                             >
-                              <StructureView
-                                smiles={option.smiles ?? ""}
-                                projection={option.projection}
-                                haworth={option.haworth ?? true}
-                                fischer={option.fischer ?? true}
-                                orientationDeg={option.orientationDeg}
-                                size={130}
-                                monochrome={test.monochrome}
-                              />
-                            </div>
-                          </li>
-                        )
-                      }
-                      return (
-                        <li
-                          key={option.key}
-                          className={`flex items-center gap-2 rounded-[4px] border px-3 py-1.5 text-sm ${
-                            option.correct
-                              ? "border-accent/60 bg-accent/5 text-accent"
-                              : picked
-                                ? "border-destructive/60 bg-destructive/5 text-destructive"
-                                : "border-border text-muted-foreground"
-                          }`}
-                        >
-                          <RichText text={optionLabel(molecules, option)} />
-                          {(option.correct || picked) && (
-                            <span className="ml-auto text-xs font-medium">
-                              {[
-                                picked ? cs.peptidovka.practice.yourAnswer : null,
-                                option.correct ? testyStrings.correctOption : null,
-                              ]
-                                .filter(Boolean)
-                                .join(" · ")}
-                            </span>
-                          )}
-                        </li>
-                      )
-                    })}
-                  </ul>
-                </li>
-              ))}
+                              <RichText text={optionLabel(molecules, option)} />
+                              {(option.correct || picked) && (
+                                <span className="ml-auto text-xs font-medium">
+                                  {[
+                                    picked ? cs.peptidovka.practice.yourAnswer : null,
+                                    option.correct ? testyStrings.correctOption : null,
+                                  ]
+                                    .filter(Boolean)
+                                    .join(" · ")}
+                                </span>
+                              )}
+                            </li>
+                          )
+                        })}
+                      </ul>
+                    )}
+                  </li>
+                )
+              })}
             </ol>
           </>
         )}

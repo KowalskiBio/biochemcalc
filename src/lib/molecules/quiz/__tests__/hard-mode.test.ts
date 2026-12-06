@@ -371,8 +371,35 @@ describe("normalizeQuizAnswer", () => {
     expect(normalizeQuizAnswer("ALANIN")).toBe("alanin")
   })
 
-  it("trims and collapses inner whitespace", () => {
-    expect(normalizeQuizAnswer("  Kyselina   asparagová  ")).toBe("kyselina asparagova")
+  it("removes whitespace and Unicode dashes", () => {
+    expect(normalizeQuizAnswer("  Kyselina   asparagová  ")).toBe("kyselinaasparagova")
+    expect(normalizeQuizAnswer("α – D‑glukóza")).toBe(normalizeQuizAnswer("a-D-glukosa"))
+  })
+
+  it("canonicalizes Greek anomers without rewriting unrelated names", () => {
+    expect(normalizeQuizAnswer("α-D-glukóza")).toBe("adglukosa")
+    expect(normalizeQuizAnswer("ALPHA D GLUKOSA")).toBe("adglukosa")
+    expect(normalizeQuizAnswer("alphaDglukosa")).toBe("adglukosa")
+    expect(normalizeQuizAnswer("β-D-glukóza")).toBe("bdglukosa")
+    expect(normalizeQuizAnswer("beta-D-glukosa")).toBe("bdglukosa")
+    expect(normalizeQuizAnswer("Betain")).toBe("betain")
+    expect(normalizeQuizAnswer("Zn")).toBe("zn")
+  })
+
+  it("accepts both Czech sugar suffix spellings, including in multiword names", () => {
+    for (const name of ["glukóza", "galaktóza", "manóza", "fruktóza", "ribóza"]) {
+      const plain = name.replace("ó", "o")
+      expect(normalizeQuizAnswer(name)).toBe(normalizeQuizAnswer(plain.replace("z", "s")))
+    }
+    expect(normalizeQuizAnswer("2-deoxy-β-D-ribóza")).toBe(
+      normalizeQuizAnswer("2 deoxy beta D ribosa"),
+    )
+    expect(normalizeQuizAnswer("glukózová")).toBe("glukozova")
+  })
+
+  it("is idempotent", () => {
+    const once = normalizeQuizAnswer(" Α – D – GLUKÓZA ")
+    expect(normalizeQuizAnswer(once)).toBe(once)
   })
 })
 
@@ -394,6 +421,42 @@ describe("isOpenAnswerCorrect", () => {
 
   it("rejects a different molecule", () => {
     expect(isOpenAnswerCorrect(nameQuestion, "Kyselina glutamová")).toBe(false)
+  })
+
+  it("accepts separator, Greek and sugar-suffix variants without collapsing stereochemistry", () => {
+    const alphaGlucose: QuizQuestion = {
+      ...nameQuestion,
+      openAnswer: { kind: "name", acceptedAnswers: ["α-D-glukóza"] },
+    }
+    for (const answer of [
+      "α-D-glukóza",
+      "a-D-glukóza",
+      "alpha-D-glukóza",
+      "a D glukoza",
+      "alpha D glukosa",
+      "αDglukosa",
+      "Α – D – GLUKÓZA",
+      "ALPHA D GLUKOSA",
+    ]) {
+      expect(isOpenAnswerCorrect(alphaGlucose, answer), answer).toBe(true)
+    }
+    for (const answer of [
+      "beta-D-glukosa",
+      "b-D-glukóza",
+      "D-glukosa",
+      "glukosa",
+      "a-D-galaktosa",
+    ]) {
+      expect(isOpenAnswerCorrect(alphaGlucose, answer), answer).toBe(false)
+    }
+
+    const betaGlucose: QuizQuestion = {
+      ...alphaGlucose,
+      openAnswer: { kind: "name", acceptedAnswers: ["β-D-glukóza"] },
+    }
+    expect(isOpenAnswerCorrect(betaGlucose, "b D glukoza")).toBe(true)
+    expect(isOpenAnswerCorrect(betaGlucose, "beta-D-glukosa")).toBe(true)
+    expect(isOpenAnswerCorrect(betaGlucose, "alpha-D-glukosa")).toBe(false)
   })
 
   it("accepts the letter for a letter answer", () => {

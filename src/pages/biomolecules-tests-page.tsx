@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from "react"
 import { Link, useNavigate } from "react-router-dom"
 
+import { StructureAutopsy } from "@/components/biomolecules/structure-autopsy"
 import { VerifiedScore } from "@/components/biomolecules/verified-score"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
@@ -962,6 +963,11 @@ function BiomoleculeAttemptDetail({
             row.selectedKey !== null
               ? (row.question.options.find((option) => option.key === row.selectedKey) ?? null)
               : null
+          const correctOption = row.question.options.find((option) => option.correct) ?? null
+          const showAutopsy =
+            !row.correct &&
+            picked?.display === "structure" &&
+            correctOption?.display === "structure"
           return (
             <li key={row.question.uid ?? `q-${index}`} className="rounded-[4px] border p-3">
               <div className="flex items-center justify-between gap-3">
@@ -1008,45 +1014,57 @@ function BiomoleculeAttemptDetail({
                   <RichText text={row.question.prompt.text} />
                 </p>
               )}
-              <ul className="mt-3 space-y-1.5">
-                {row.question.options.map((option) => {
-                  const isPicked = picked !== null && picked.key === option.key
-                  return (
-                    <li
-                      key={option.key}
-                      className={cn(
-                        "flex items-center gap-2 rounded-[4px] border px-3 py-1.5 text-sm",
-                        option.correct
-                          ? "border-accent/60 bg-accent/5 text-accent"
-                          : isPicked
-                            ? "border-destructive/60 bg-destructive/5 text-destructive"
-                            : "border-border text-muted-foreground",
-                      )}
-                    >
-                      {option.display === "structure" ? (
-                        <div aria-hidden="true">
-                          <StructureView
-                            smiles={option.smiles ?? ""}
-                            projection={option.projection}
-                            haworth={option.haworth ?? true}
-                            fischer={option.fischer ?? true}
-                            orientationDeg={option.orientationDeg}
-                            size={120}
-                            monochrome={test.monochrome}
-                          />
-                        </div>
-                      ) : (
-                        <RichText text={optionLabel(option)} />
-                      )}
-                      {option.correct && (
-                        <span className="ml-auto text-xs font-medium">
-                          {testyStrings.correctOption}
-                        </span>
-                      )}
-                    </li>
-                  )
-                })}
-              </ul>
+              {showAutopsy && picked && correctOption ? (
+                <div className="mt-3">
+                  <StructureAutopsy
+                    selected={picked}
+                    correct={correctOption}
+                    selectedName={optionLabel(picked)}
+                    correctName={optionLabel(correctOption)}
+                    size={140}
+                  />
+                </div>
+              ) : (
+                <ul className="mt-3 space-y-1.5">
+                  {row.question.options.map((option) => {
+                    const isPicked = picked !== null && picked.key === option.key
+                    return (
+                      <li
+                        key={option.key}
+                        className={cn(
+                          "flex items-center gap-2 rounded-[4px] border px-3 py-1.5 text-sm",
+                          option.correct
+                            ? "border-accent/60 bg-accent/5 text-accent"
+                            : isPicked
+                              ? "border-destructive/60 bg-destructive/5 text-destructive"
+                              : "border-border text-muted-foreground",
+                        )}
+                      >
+                        {option.display === "structure" ? (
+                          <div aria-hidden="true">
+                            <StructureView
+                              smiles={option.smiles ?? ""}
+                              projection={option.projection}
+                              haworth={option.haworth ?? true}
+                              fischer={option.fischer ?? true}
+                              orientationDeg={option.orientationDeg}
+                              size={120}
+                              monochrome={test.monochrome}
+                            />
+                          </div>
+                        ) : (
+                          <RichText text={optionLabel(option)} />
+                        )}
+                        {option.correct && (
+                          <span className="ml-auto text-xs font-medium">
+                            {testyStrings.correctOption}
+                          </span>
+                        )}
+                      </li>
+                    )
+                  })}
+                </ul>
+              )}
             </li>
           )
         })}

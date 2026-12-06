@@ -3,6 +3,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { Link, useSearchParams } from "react-router-dom"
 
 import { BiomoleculeReportQuestionDialog } from "@/components/biomolecules/report-question-dialog"
+import { StructureAutopsy } from "@/components/biomolecules/structure-autopsy"
 import { Button } from "@/components/ui/button"
 import { Card, CardContent } from "@/components/ui/card"
 import { Input } from "@/components/ui/input"
@@ -562,6 +563,13 @@ export function BiomoleculesStreakPage({ kind }: { kind: BiomoleculeStreakKind }
   if (!question || !round) {
     return null
   }
+  const selectedOption = question.options.find((option) => option.key === selectedKey)
+  const correctOption = question.options.find((option) => option.correct)
+  const showAutopsy =
+    failed &&
+    !master &&
+    selectedOption?.display === "structure" &&
+    correctOption?.display === "structure"
 
   // The dialog collects only the message; this callback freezes the snapshot
   // of the question on screen (the streak serves one at a time) and posts it.
@@ -639,6 +647,13 @@ export function BiomoleculesStreakPage({ kind }: { kind: BiomoleculeStreakKind }
             onSubmit={submitOpenAnswer}
           />
         </div>
+      ) : showAutopsy && selectedOption && correctOption ? (
+        <StructureAutopsy
+          selected={selectedOption}
+          correct={correctOption}
+          selectedName={optionLabel(round.config.molecules, selectedOption)}
+          correctName={optionLabel(round.config.molecules, correctOption)}
+        />
       ) : (
         <div
           className={cn(
@@ -673,6 +688,14 @@ export function BiomoleculesStreakPage({ kind }: { kind: BiomoleculeStreakKind }
                 ? streakStrings.failedMessageImmediate
                 : streakStrings.failedMessage}
             </p>
+            {!master && selectedOption && !showAutopsy && (
+              <p className="text-sm text-muted-foreground">
+                {quizStrings.yourAnswerWas.replace(
+                  "{answer}",
+                  stripRichMarkup(optionLabel(round.config.molecules, selectedOption)),
+                )}
+              </p>
+            )}
             {master && (
               <p className="text-sm text-muted-foreground">
                 {quizStrings.correctAnswerWas.replace(

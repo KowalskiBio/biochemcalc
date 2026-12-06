@@ -779,6 +779,51 @@ export function applyTheme(svg: Element, theme: "light" | "dark", monochrome = f
   remapAtomPalette(svg)
 }
 
+/** Comparison-only ink: shared structure grey, actual differences destructive red. */
+export function comparisonColor(theme: "light" | "dark", different: boolean): string {
+  if (different) return theme === "dark" ? "#FCA598" : "#B42318"
+  return theme === "dark" ? "#8A9489" : "#5F6B64"
+}
+
+/**
+ * Recolour an RDKit depiction for molecular autopsy. The ordinary atom
+ * palette is intentionally suppressed: shared oxygen must be grey too, so
+ * red has one unambiguous meaning. Atom and bond indices come from RDKit's
+ * own `atom-N` / `bond-N` classes and therefore survive alternate layouts.
+ */
+export function applyComparisonTheme(
+  svg: Element,
+  difference: { atoms: ReadonlySet<number>; bonds: ReadonlySet<number> },
+  theme: "light" | "dark",
+): void {
+  applyTheme(svg, theme, true)
+  for (const element of Array.from(svg.querySelectorAll("*"))) {
+    const tokens = classTokens(element)
+    const different = tokens.some((token) => {
+      if (token.startsWith("atom-")) {
+        const atom = Number.parseInt(token.slice(5), 10)
+        return difference.atoms.has(atom)
+      }
+      if (token.startsWith("bond-")) {
+        const bond = Number.parseInt(token.slice(5), 10)
+        return difference.bonds.has(bond)
+      }
+      return false
+    })
+    const color = comparisonColor(theme, different)
+    for (const attribute of ["fill", "stroke"]) {
+      const value = element.getAttribute(attribute)
+      if (value !== null && /^#[0-9a-f]{6}$/i.test(value.trim())) {
+        element.setAttribute(attribute, color)
+      }
+    }
+    const style = element.getAttribute("style")
+    if (style?.includes("#")) {
+      element.setAttribute("style", style.replace(/#[0-9a-f]{6}/gi, color))
+    }
+  }
+}
+
 function adjacencyOf(snapshot: MolGraphSnapshot): number[][] {
   const adjacency = snapshot.atoms.map(() => [] as number[])
   for (const bond of snapshot.bonds) {

@@ -7,6 +7,7 @@ import {
   type CharacteristicDef,
   type CharacteristicPredicate,
   type GenerateQuizConfig,
+  generatableQuizTypes,
   generateQuizSession,
   type QuizMolecule,
   type QuizQuestionType,
@@ -91,11 +92,14 @@ describe("availableQuizTypes", () => {
     )
   })
 
-  it("drops letter types when a molecule lacks oneLetter", () => {
+  it("keeps letter types for eligible molecules and drops them only when none remain", () => {
     const mocked: QuizMolecule[] = AMINO_ACIDS_QUIZ.molecules.map((molecule, index) =>
       index === 0 ? { ...molecule, oneLetter: "" } : molecule,
     )
-    const types = availableQuizTypes(mocked, AA_CHARACTERISTICS)
+    expect(availableQuizTypes(mocked, AA_CHARACTERISTICS)).toHaveLength(7)
+
+    const none = AMINO_ACIDS_QUIZ.molecules.map((molecule) => ({ ...molecule, oneLetter: "" }))
+    const types = availableQuizTypes(none, AA_CHARACTERISTICS)
     expect(types).toHaveLength(3)
     expect(types).not.toContain("nameToLetter")
     expect(types).not.toContain("letterToName")
@@ -492,7 +496,7 @@ describe("generic category adapter", () => {
     expect(types).toContain("characteristic")
   })
 
-  it("drops letter types when any molecule lacks an abbreviation", () => {
+  it("keeps letter types off generic categories when an abbreviation is missing", () => {
     const withoutAbbreviation = customMolecules.map((molecule, index) =>
       index === 0
         ? { ...molecule, traits: { polarity: molecule.traits.polarity ?? "" } }
@@ -504,5 +508,37 @@ describe("generic category adapter", () => {
     expect(types).not.toContain("nameToLetter")
     expect(types).not.toContain("letterToName")
     expect(types).toContain("nameToStructure")
+  })
+})
+
+describe("mixed amino-acid and generic pools", () => {
+  it("asks abbreviation questions only with amino-acid targets and distractors", () => {
+    const aminoAcids = requireConfig(AMINO_ACIDS_SLUG, TEST_AMINO_ACIDS).molecules
+    const generic: QuizMolecule = {
+      id: "e300",
+      name: "Kyselina askorbová",
+      smiles: "CC",
+      aliases: ["E300"],
+    }
+    const molecules = [...aminoAcids, generic]
+    const letterTypes: QuizQuestionType[] = [
+      "nameToLetter",
+      "letterToName",
+      "letterToStructure",
+      "structureToLetter",
+    ]
+    const offered = generatableQuizTypes(molecules)
+    for (const type of letterTypes) expect(offered).toContain(type)
+
+    const questions = generateQuizSession(molecules, {
+      types: letterTypes,
+      questionCount: 40,
+      seed: 19,
+    })
+    expect(new Set(questions.map((question) => question.type))).toEqual(new Set(letterTypes))
+    for (const question of questions) {
+      expect(question.targetId).not.toBe("e300")
+      expect(question.options.some((option) => option.moleculeId === "e300")).toBe(false)
+    }
   })
 })

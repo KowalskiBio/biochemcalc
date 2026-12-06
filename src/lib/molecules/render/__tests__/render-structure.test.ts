@@ -20,7 +20,9 @@ import {
   type RenderStructureOptions,
   renderStructure,
 } from "@/lib/molecules/render/render-structure"
+import { compareStructures } from "@/lib/molecules/render/structure-diff"
 import {
+  comparisonColor,
   findIsolatedMetal,
   findMacrocycleNitrogens,
   glyphCenter,
@@ -777,6 +779,46 @@ describe("theme", () => {
         }
       }
     }
+  })
+})
+
+describe("molecular comparison", () => {
+  it("draws shared atoms and bonds grey and epimer differences red", () => {
+    const diff = compareStructures(TRUE_BETA_GLUCOSE, CANDIDATE_BETA_GALACTOSE)
+    expect(diff).not.toBeNull()
+    if (diff === null) return
+    const { svg, recognized } = render(TRUE_BETA_GLUCOSE, { difference: diff.selected })
+    expect(recognized).toBe("haworth")
+    const red = comparisonColor("light", true)
+    const grey = comparisonColor("light", false)
+    expect(svg.outerHTML).not.toContain(ATOM_COLOR_OXYGEN)
+
+    // C4 itself is an unlabelled carbon: its incident bonds carry the
+    // visible red marker; the shared ring oxygen stays grey.
+    expect(svg.querySelector("path.atom-2:not([class*='bond-'])")).toBeNull()
+    const sharedGlyph = svg.querySelector("path.atom-6:not([class*='bond-'])")
+    expect(sharedGlyph?.getAttribute("fill") ?? sharedGlyph?.getAttribute("style")).toContain(grey)
+    for (const bond of diff.selected.bonds) {
+      const path = svg.querySelector(`path.bond-${bond}`)
+      const ink = path?.getAttribute("stroke") ?? path?.getAttribute("style")
+      expect(ink, `bond ${bond}`).toContain(red)
+    }
+    // The changed C4 site lies in the front-edge group and is one of its
+    // two caps; the other cap remains shared grey.
+    expect(svg.querySelector("polygon.haworth-front-edge")?.getAttribute("fill")).toBe(red)
+    const capColors = Array.from(svg.querySelectorAll("circle.haworth-front-cap"))
+      .map((cap) => cap.getAttribute("fill"))
+      .sort()
+    expect(capColors).toEqual([red, grey].sort())
+  })
+
+  it("uses legible comparison colours in dark mode", () => {
+    const diff = compareStructures(ALANINE, "N[C@@H](C)C(=O)O")
+    expect(diff?.hasDifference).toBe(false)
+    if (diff === null) return
+    const { svg } = render(ALANINE, { theme: "dark", difference: diff.selected })
+    expect(svg.outerHTML).toContain(comparisonColor("dark", false))
+    expect(svg.outerHTML).not.toContain(ATOM_COLOR_NITROGEN)
   })
 })
 

@@ -195,14 +195,20 @@ const LETTER_QUIZ_TYPES: ReadonlySet<QuizQuestionType> = new Set([
   "structureToLetter",
 ])
 
+/** True when this molecule can be a target or distractor for the question type. */
+export function isQuizTargetEligible(type: QuizQuestionType, molecule: QuizMolecule): boolean {
+  return !LETTER_QUIZ_TYPES.has(type) || (molecule.oneLetter ?? "").trim().length > 0
+}
+
 type ClassKeyOf = (molecule: QuizMolecule) => string | undefined
 
 const defaultClassKeyOf: ClassKeyOf = (molecule) => molecule.classKey
 
 /**
- * Quiz types generatable from `molecules`. Letter types are only offered when
- * every molecule carries a `oneLetter`; "characteristic" only when at least one
- * characteristic definition is injected.
+ * Quiz types generatable from `molecules`. Letter types are offered when at
+ * least one molecule carries a `oneLetter`; generation then restricts both
+ * targets and distractors to that eligible subset (important for mixed topics).
+ * "Characteristic" requires at least one injected definition.
  */
 export function availableQuizTypes(
   molecules: QuizMolecule[],
@@ -211,10 +217,9 @@ export function availableQuizTypes(
   if (molecules.length === 0) {
     return []
   }
-  const everyHasLetter = molecules.every((molecule) => (molecule.oneLetter ?? "").trim().length > 0)
   return ALL_QUIZ_TYPES.filter((type) => {
     if (LETTER_QUIZ_TYPES.has(type)) {
-      return everyHasLetter
+      return molecules.some((molecule) => isQuizTargetEligible(type, molecule))
     }
     if (type === "characteristic") {
       return characteristics !== undefined && characteristics.length > 0
@@ -265,9 +270,11 @@ function isGeneratable(
       characteristics !== undefined && qualifyingPredicates(molecules, characteristics).length > 0
     )
   }
-  // Needs at least one distinct distractor; the option builders slice
-  // whatever is left below that.
-  return molecules.length >= 2
+  // Needs at least one distinct eligible distractor; the option builders
+  // slice whatever is left below that. Mixed pools count only molecules with
+  // abbreviations for letter questions, never the unrelated chemicals.
+  const eligible = molecules.filter((molecule) => isQuizTargetEligible(type, molecule))
+  return eligible.length >= 2
 }
 
 function optionDisplayFor(type: QuizQuestionType): "name" | "letter" | "structure" {
@@ -373,7 +380,8 @@ function buildOptions(
   classKeyOf: ClassKeyOf,
 ): QuizOption[] {
   const display = optionDisplayFor(type)
-  const distractors = selectDistractors(molecules, target, rng, classKeyOf)
+  const eligible = molecules.filter((molecule) => isQuizTargetEligible(type, molecule))
+  const distractors = selectDistractors(eligible, target, rng, classKeyOf)
   const options: QuizOption[] = [
     makeOption(display, target, true, rng),
     ...distractors.map((molecule) => makeOption(display, molecule, false, rng)),
@@ -435,20 +443,30 @@ function buildQuestion(
 }
 
 /**
- * Normalize a free-text quiz answer for tolerant comparison: Unicode-decompose,
- * strip combining diacritics, lowercase, trim, collapse inner whitespace, and
- * strip rich-text script markup (`_{...}`/`^{...}`) – teacher-stored names may
- * carry display braces, but students always type the plain form.
- * So "Kyselina asparagová" and "  kyselina   asparagova " compare equal,
- * and "FADH_{2}" accepts "FADH2".
+ * Normalize a free-text quiz answer for tolerant comparison. Besides case,
+ * diacritics and rich-text script markup, chemical names ignore whitespace
+ * and dashes. Alpha/beta symbols, spelled-out names and their one-letter
+ * forms share one canonical prefix, and the Czech sugar suffixes `-óza` /
+ * `-osa` compare equal. Spelled Greek names are token-aware so unrelated
+ * names such as "betain" are never rewritten.
+ *
+ * "α-D-glukóza", "a D glukoza" and "alpha-D-glukosa" therefore compare
+ * equal, while alpha and beta remain distinct. As requested, dash removal
+ * also applies to charge markup in teacher-authored names.
  */
 export function normalizeQuizAnswer(input: string): string {
   return stripRichMarkup(input)
     .normalize("NFD")
     .replace(/\p{M}/gu, "")
     .toLowerCase()
-    .trim()
-    .replace(/\s+/g, " ")
+    .replace(/α/g, "a")
+    .replace(/β/g, "b")
+    .replace(/\balpha\b/g, "a")
+    .replace(/\bbeta\b/g, "b")
+    .replace(/^alpha(?=d)/, "a")
+    .replace(/^beta(?=d)/, "b")
+    .replace(/oza\b/g, "osa")
+    .replace(/[\s\p{Pd}−]+/gu, "")
 }
 
 /**
@@ -594,7 +612,7 @@ export function generateQuizSession(
 
   const questions: QuizQuestion[] = []
   let typePool: QuizQuestionType[] = []
-  let targetPool: QuizMolecule[] = []
+  const targetPools = new Map<QuizQuestionType, QuizMolecule[]>()
   let lastTargetId: string | null = null
 
   const nextType = (): QuizQuestionType => {
@@ -606,9 +624,11 @@ export function generateQuizSession(
     return type
   }
 
-  const nextTarget = (): QuizMolecule => {
+  const nextTarget = (type: QuizQuestionType): QuizMolecule => {
+    let targetPool = targetPools.get(type) ?? []
     if (targetPool.length === 0) {
-      targetPool = shuffle(rng, molecules)
+      const eligible = molecules.filter((molecule) => isQuizTargetEligible(type, molecule))
+      targetPool = shuffle(rng, eligible)
       // Avoid a back-to-back repeat across the reshuffle boundary.
       if (lastTargetId !== null && targetPool.length > 1 && targetPool[0].id === lastTargetId) {
         const j = randomInt(rng, 1, targetPool.length)
@@ -618,13 +638,13 @@ export function generateQuizSession(
       }
     }
     const target = targetPool[0]
-    targetPool = targetPool.slice(1)
+    targetPools.set(type, targetPool.slice(1))
     return target
   }
 
   for (let i = 0; i < config.questionCount; i++) {
     const type = nextType()
-    const target = nextTarget()
+    const target = nextTarget(type)
     const question = buildQuestion(molecules, target, type, rng, classKeyOf, config.characteristics)
     if (mode === "hard") {
       question.openAnswer = buildOpenAnswer(question, target)
