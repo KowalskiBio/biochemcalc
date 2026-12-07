@@ -9,6 +9,7 @@
 //! (`src/commands/importer.rs`) and are dev-only debugging tools, not
 //! something any web user should be able to trigger.
 
+use crate::commands::practice_stats::{AttemptStats, AttemptStatsPayload};
 use crate::commands::reports::{
     do_delete_question_report, do_get_question_report, do_list_question_reports,
     QuestionReportDetail, QuestionReportSummary,
@@ -107,6 +108,18 @@ async fn create_topic(
 async fn list_topics(State(state): State<Arc<AppState>>) -> Result<Json<Vec<Topic>>, HttpError> {
     let conn = conn!(state);
     Ok(Json(TopicRepo::list_all(&conn)?))
+}
+
+/// Teacher analytics over graded practice/test answers: per topic, per
+/// question template, and per student.
+async fn attempt_stats(
+    State(state): State<Arc<AppState>>,
+    Json(payload): Json<AttemptStatsPayload>,
+) -> Result<Json<AttemptStats>, HttpError> {
+    let conn = conn!(state);
+    Ok(Json(crate::commands::practice_stats::do_attempt_stats(
+        &conn, &payload,
+    )?))
 }
 
 async fn get_topic(
@@ -856,6 +869,7 @@ pub fn router() -> Router<Arc<AppState>> {
     Router::new()
         .route("/create_topic", post(create_topic))
         .route("/list_topics", post(list_topics))
+        .route("/attempt-stats", post(attempt_stats))
         .route("/get_topic", post(get_topic))
         .route("/update_topic", post(update_topic))
         .route("/delete_topic", post(delete_topic))

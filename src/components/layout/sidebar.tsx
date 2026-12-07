@@ -1,6 +1,7 @@
 import { cva } from "class-variance-authority"
 import {
   Atom,
+  BarChart3,
   BookOpen,
   ClipboardList,
   Database,
@@ -83,6 +84,11 @@ const calculationsNavItems: NavItem[] = [
     path: "/hlaseni",
     icon: <Flag className="size-[18px]" strokeWidth={1.75} />,
     label: cs.navigation.hlaseni,
+  },
+  {
+    path: "/statistiky",
+    icon: <BarChart3 className="size-[18px]" strokeWidth={1.75} />,
+    label: cs.navigation.statistics,
   },
   {
     path: "/leaderboard",

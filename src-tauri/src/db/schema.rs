@@ -3,7 +3,7 @@ use uuid::Uuid;
 
 /// Schema version — bumped for every migration to keep them idempotent.
 #[allow(dead_code)]
-const CURRENT_USER_VERSION: u32 = 67;
+const CURRENT_USER_VERSION: u32 = 69;
 
 /// Run all migrations. Idempotent — safe to call on every startup.
 pub fn run_migrations(conn: &Connection) -> Result<(), rusqlite::Error> {
@@ -342,6 +342,16 @@ pub fn run_migrations(conn: &Connection) -> Result<(), rusqlite::Error> {
     if user_version < 67 {
         apply_migration_v67(conn)?;
         conn.pragma_update(None, "user_version", "67")?;
+    }
+
+    if user_version < 68 {
+        apply_migration_v68(conn)?;
+        conn.pragma_update(None, "user_version", "68")?;
+    }
+
+    if user_version < 69 {
+        apply_migration_v69(conn)?;
+        conn.pragma_update(None, "user_version", "69")?;
     }
 
     Ok(())
@@ -2683,6 +2693,73 @@ fn apply_migration_v67(conn: &Connection) -> Result<(), rusqlite::Error> {
                  preferred_section = COALESCE(preferred_section, 'calculations')
              WHERE role = 'student' AND sections = 'calculations'",
             [],
+        )?;
+    }
+    Ok(())
+}
+
+/// Server-side spaced-repetition state for the student's cross-session
+/// mastery queue. `learning_review_items` holds the current Leitner box for
+/// one (user, section, item); `learning_review_events` is the append-only
+/// answer log that explains how the box got there. Both cascade with the
+/// owning user, so deleting an account leaves no orphaned review state.
+///
+/// Purely additive and idempotent: `IF NOT EXISTS` makes a replay on an
+/// already-migrated database a no-op.
+fn apply_migration_v68(conn: &Connection) -> Result<(), rusqlite::Error> {
+    conn.execute_batch(
+        "
+        CREATE TABLE IF NOT EXISTS learning_review_items (
+            user_id BLOB NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+            section TEXT NOT NULL CHECK (section IN ('calculations','biomolecules')),
+            item_key TEXT NOT NULL,
+            context_json TEXT NOT NULL DEFAULT '{}',
+            due_at TEXT NOT NULL,
+            interval_days INTEGER NOT NULL DEFAULT 0,
+            success_streak INTEGER NOT NULL DEFAULT 0,
+            last_correct INTEGER,
+            last_answered_at TEXT,
+            updated_at TEXT NOT NULL,
+            PRIMARY KEY (user_id, section, item_key)
+        );
+
+        CREATE INDEX IF NOT EXISTS idx_learning_review_items_due
+            ON learning_review_items(user_id, section, due_at);
+
+        CREATE TABLE IF NOT EXISTS learning_review_events (
+            id TEXT PRIMARY KEY NOT NULL,
+            user_id BLOB NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+            section TEXT NOT NULL CHECK (section IN ('calculations','biomolecules')),
+            item_key TEXT NOT NULL,
+            correct INTEGER NOT NULL,
+            answered_at TEXT NOT NULL,
+            context_json TEXT NOT NULL DEFAULT '{}'
+        );
+
+        CREATE INDEX IF NOT EXISTS idx_learning_review_events_user_time
+            ON learning_review_events(user_id, answered_at);
+        ",
+    )
+}
+
+/// The teacher-authored feedback shown to students after a calculation
+/// question is graded. Stored on the template so every generated variant
+/// carries the same explanation, and served back through the answer
+/// verdict — deliberately replacing the numeric correct answers that used
+/// to leak the solution. Empty string means "no explanation written yet".
+///
+/// Purely additive and idempotent: a replay on an already-migrated
+/// database is a no-op, and existing rows keep working with an empty
+/// explanation.
+fn apply_migration_v69(conn: &Connection) -> Result<(), rusqlite::Error> {
+    // Migration tests replay the ladder over hand-built partial schemas and
+    // over already-migrated databases whose user_version was dialled back.
+    // `ALTER TABLE ... ADD COLUMN` is not idempotent, so only add a column
+    // that is actually missing (and only where the table exists).
+    if table_exists(conn, "templates")? && !table_has_column(conn, "templates", "explanation_text")?
+    {
+        conn.execute_batch(
+            "ALTER TABLE templates ADD COLUMN explanation_text TEXT NOT NULL DEFAULT '';",
         )?;
     }
     Ok(())
@@ -5152,5 +5229,223 @@ mod tests {
         apply_migration_v66(&conn).expect("v66 replay");
         run_migrations(&conn).expect("migrations replay");
         assert_eq!(user_version(&conn), CURRENT_USER_VERSION);
+    }
+
+    /// v68 adds the mastery queue's current-state and append-only event
+    /// tables. Fresh databases get them from the normal ladder; an upgraded
+    /// v67 database must pick them up too, and a replay must be a no-op.
+    #[test]
+    fn v68_creates_learning_review_tables_and_replays_idempotently() {
+        let conn = Connection::open_in_memory().expect("in-memory db");
+        conn.execute_batch("PRAGMA foreign_keys = ON;")
+            .expect("fk on");
+        run_migrations(&conn).expect("fresh migrations");
+        assert_eq!(user_version(&conn), CURRENT_USER_VERSION);
+        assert!(CURRENT_USER_VERSION >= 68);
+
+        for (table, columns) in [
+            (
+                "learning_review_items",
+                &[
+                    "user_id",
+                    "section",
+                    "item_key",
+                    "context_json",
+                    "due_at",
+                    "interval_days",
+                    "success_streak",
+                    "last_correct",
+                    "last_answered_at",
+                    "updated_at",
+                ][..],
+            ),
+            (
+                "learning_review_events",
+                &[
+                    "id",
+                    "user_id",
+                    "section",
+                    "item_key",
+                    "correct",
+                    "answered_at",
+                    "context_json",
+                ][..],
+            ),
+        ] {
+            let actual: Vec<String> = {
+                let mut stmt = conn
+                    .prepare(&format!("SELECT name FROM pragma_table_info('{table}')"))
+                    .expect("prepare columns");
+                stmt.query_map([], |row| row.get(0))
+                    .expect("query columns")
+                    .collect::<rusqlite::Result<_>>()
+                    .expect("collect columns")
+            };
+            for column in columns {
+                assert!(
+                    actual.iter().any(|name| name == column),
+                    "{table}.{column} must exist"
+                );
+            }
+        }
+
+        for index in [
+            "idx_learning_review_items_due",
+            "idx_learning_review_events_user_time",
+        ] {
+            let exists: bool = conn
+                .query_row(
+                    "SELECT EXISTS (SELECT 1 FROM sqlite_master
+                                    WHERE type = 'index' AND name = ?1)",
+                    [index],
+                    |row| row.get(0),
+                )
+                .expect("index probe");
+            assert!(exists, "{index} must exist");
+        }
+
+        // Bad section values are rejected by the CHECK constraint.
+        let bad_section = conn.execute(
+            "INSERT INTO learning_review_items
+                 (user_id, section, item_key, due_at, updated_at)
+             VALUES (randomblob(16), 'other', 'x', '2026-01-01T00:00:00Z',
+                     '2026-01-01T00:00:00Z')",
+            [],
+        );
+        assert!(bad_section.is_err(), "section CHECK must reject 'other'");
+
+        // Both tables cascade with the owning user.
+        conn.execute(
+            "INSERT INTO users (id, username, password_hash, role, created_at)
+             VALUES (randomblob(16), 'review-owner', 'h', 'student',
+                     '2026-01-01T00:00:00Z')",
+            [],
+        )
+        .expect("seed user");
+        let user_id: Vec<u8> = conn
+            .query_row(
+                "SELECT id FROM users WHERE username = 'review-owner'",
+                [],
+                |row| row.get(0),
+            )
+            .expect("user id");
+        conn.execute(
+            "INSERT INTO learning_review_items
+                 (user_id, section, item_key, due_at, updated_at)
+             VALUES (?1, 'calculations', 'item-1', '2026-01-01T00:00:00Z',
+                     '2026-01-01T00:00:00Z')",
+            rusqlite::params![user_id],
+        )
+        .expect("seed item");
+        conn.execute(
+            "INSERT INTO learning_review_events
+                 (id, user_id, section, item_key, correct, answered_at)
+             VALUES ('event-1', ?1, 'calculations', 'item-1', 1,
+                     '2026-01-01T00:00:00Z')",
+            rusqlite::params![user_id],
+        )
+        .expect("seed event");
+        conn.execute("DELETE FROM users WHERE username = 'review-owner'", [])
+            .expect("delete user");
+        for table in ["learning_review_items", "learning_review_events"] {
+            let count: i64 = conn
+                .query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |row| {
+                    row.get(0)
+                })
+                .expect("count after cascade");
+            assert_eq!(count, 0, "{table} must cascade with its user");
+        }
+
+        // Simulate a v67 deployment: the tables are absent at version 67 and
+        // the ordinary startup ladder must add them without touching users.
+        let upgraded = Connection::open_in_memory().expect("in-memory db");
+        upgraded
+            .execute_batch("PRAGMA foreign_keys = ON;")
+            .expect("fk on");
+        run_migrations(&upgraded).expect("migrations");
+        upgraded
+            .execute_batch(
+                "DROP TABLE learning_review_events;
+                 DROP TABLE learning_review_items;
+                 INSERT INTO users (id, username, password_hash, role, created_at)
+                 VALUES (randomblob(16), 'pre-v68', 'h', 'student',
+                         '2026-01-01T00:00:00Z');",
+            )
+            .expect("backlevel to v67");
+        upgraded
+            .pragma_update(None, "user_version", "67")
+            .expect("set version");
+        run_migrations(&upgraded).expect("upgrade to v68");
+        assert_eq!(user_version(&upgraded), CURRENT_USER_VERSION);
+        let kept: String = upgraded
+            .query_row(
+                "SELECT username FROM users WHERE username = 'pre-v68'",
+                [],
+                |row| row.get(0),
+            )
+            .expect("pre-v68 user kept");
+        assert_eq!(kept, "pre-v68");
+
+        // Direct replay is harmless too.
+        apply_migration_v68(&upgraded).expect("v68 replay");
+        let table_count: i64 = upgraded
+            .query_row(
+                "SELECT COUNT(*) FROM sqlite_master
+                 WHERE type = 'table' AND name IN
+                     ('learning_review_items','learning_review_events')",
+                [],
+                |row| row.get(0),
+            )
+            .expect("table count");
+        assert_eq!(table_count, 2);
+    }
+
+    /// v69 adds teacher-authored explanations. Existing rows get an empty
+    /// string, a replay is a no-op, and teacher text survives both.
+    #[test]
+    fn v69_adds_explanation_column_and_replays_idempotently() {
+        let fresh = Connection::open_in_memory().expect("in-memory db");
+        run_migrations(&fresh).expect("fresh migrations");
+        assert_eq!(user_version(&fresh), CURRENT_USER_VERSION);
+        assert!(table_has_column(&fresh, "templates", "explanation_text").expect("fresh column"));
+
+        let conn = Connection::open_in_memory().expect("in-memory db");
+        conn.execute_batch(
+            "CREATE TABLE templates (
+                 id BLOB PRIMARY KEY NOT NULL,
+                 question_text TEXT NOT NULL DEFAULT ''
+             );
+             INSERT INTO templates (id, question_text)
+             VALUES (randomblob(16), 'Existing question');",
+        )
+        .expect("pre-v69 templates");
+
+        apply_migration_v69(&conn).expect("v69");
+        let (notnull, dflt): (i64, Option<String>) = conn
+            .query_row(
+                "SELECT \"notnull\", dflt_value FROM pragma_table_info('templates')
+                 WHERE name = 'explanation_text'",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .expect("explanation column");
+        assert_eq!(notnull, 1);
+        assert_eq!(dflt.as_deref(), Some("''"));
+        let existing: String = conn
+            .query_row("SELECT explanation_text FROM templates", [], |row| {
+                row.get(0)
+            })
+            .expect("existing row defaults to empty explanation");
+        assert_eq!(existing, "");
+
+        conn.execute("UPDATE templates SET explanation_text = 'Teacher text'", [])
+            .expect("author explanation");
+        apply_migration_v69(&conn).expect("v69 replay");
+        let kept: String = conn
+            .query_row("SELECT explanation_text FROM templates", [], |row| {
+                row.get(0)
+            })
+            .expect("text after replay");
+        assert_eq!(kept, "Teacher text");
     }
 }

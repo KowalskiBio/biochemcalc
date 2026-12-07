@@ -189,6 +189,11 @@ export interface Template {
   alternativeFormula?: string
   /** Significant digits for the alternace option only; undefined inherits `significantDigits`. */
   alternativeSignificantDigits?: number
+  /**
+   * Teacher-authored feedback shown to a student after they answer. This is
+   * the only solution text a student is ever served.
+   */
+  explanationText?: string
   createdAt: string
   // Extended with related data
   variables?: TemplateVariableInput[]
@@ -275,6 +280,8 @@ export interface UpdateTemplateWithVariablesPayload {
   alternativeFormula?: string
   /** Significant digits for the alternace option only; undefined inherits `significantDigits`. */
   alternativeSignificantDigits?: number
+  /** Teacher-authored student feedback; omitted preserves the stored text. */
+  explanationText?: string
   variableMutations: VariableMutation[]
   constants: TemplateConstantInput[]
   constraint?: ConstraintInput
@@ -320,6 +327,8 @@ export interface TemplateInput {
   alternativeFormula?: string
   /** Significant digits for the alternace option only; undefined inherits `significantDigits`. */
   alternativeSignificantDigits?: number
+  /** Teacher-authored student feedback; omitted means no explanation. */
+  explanationText?: string
   variables: TemplateVariableInput[]
   constants: TemplateConstantInput[]
   constraint?: ConstraintInput
@@ -853,12 +862,28 @@ export interface PracticeCorrectAnswer {
   unit?: string
 }
 
+/**
+ * One answer slot's verdict. Deliberately boolean only: the numeric answer
+ * never leaves the server.
+ */
+export interface PracticeSlotResult {
+  correct: boolean
+}
+
 export interface PracticeAnswerResult {
   correct: boolean
   pointValue: number
-  correctOption?: number
-  /** "Alternace" option, also correct alongside `correctOption`. */
-  alternateOption?: number
+  /**
+   * One verdict per answer slot: open questions are diagnosed slot by slot,
+   * a closed question carries a single entry matching `correct`.
+   */
+  slotResults: PracticeSlotResult[]
+  /** Teacher-authored feedback; absent when the teacher wrote none. */
+  explanation?: string
+  /**
+   * @deprecated Always empty. Kept so a cached pre-feedback bundle that
+   * reads `.length` does not crash; it must never carry values again.
+   */
   correctAnswers: PracticeCorrectAnswer[]
 }
 
@@ -869,6 +894,11 @@ export interface NextQuestionInput {
   mode?: TemplateMode
   /** Restrict the served question to this one set (sada); omitted draws from all of them. */
   setId?: string
+  /**
+   * Force this exact template — the mastery review queue reopens one due
+   * template at a time. Omitted draws randomly, the original behavior.
+   */
+  templateId?: string
 }
 
 export interface SubmitAnswerInput {
@@ -905,6 +935,10 @@ export interface TestSessionView {
   timeLimitSeconds?: number
   /** ISO 8601 – combine with `timeLimitSeconds` to compute the deadline. */
   startedAt: string
+  /** Server clock when the session was created, for clock-offset correction. */
+  serverNow?: string
+  /** Client-only: server clock minus device clock, measured on arrival. */
+  clockOffsetMs?: number
   questions: PracticeQuestion[]
 }
 

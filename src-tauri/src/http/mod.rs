@@ -88,10 +88,12 @@ pub async fn run_server(config: ServerConfig) -> Result<(), Box<dyn std::error::
 
     // Any logged-in account — this is the surface a student has, and a
     // teacher may equally want to try their own questions. Practice, tests
-    // and streaks additionally need calculations access; leaderboards don't.
+    // and streaks additionally need calculations access; leaderboards and
+    // the cross-section review queue don't.
     let student_router = routes::student::router()
         .layer(from_fn(middleware::require_calculations))
         .merge(routes::student::leaderboard_router())
+        .merge(routes::student::review_router())
         .layer(from_fn_with_state(state.clone(), middleware::require_auth));
 
     let biomolecules_router = routes::biomolecules::router()
@@ -127,8 +129,10 @@ pub async fn run_server(config: ServerConfig) -> Result<(), Box<dyn std::error::
     // who did what, one line per API request (see `activity.rs`); outermost,
     // so it sees every request and the final status
     let activity = Arc::new(activity::ActivityLog::in_data_dir(&config.data_dir));
-    let api_router =
-        api_router.layer(from_fn_with_state((state.clone(), activity), activity::log_activity));
+    let api_router = api_router.layer(from_fn_with_state(
+        (state.clone(), activity),
+        activity::log_activity,
+    ));
 
     let app = Router::new()
         .nest("/api", api_router)
@@ -138,7 +142,11 @@ pub async fn run_server(config: ServerConfig) -> Result<(), Box<dyn std::error::
     log::info!("biochemcalc-server listening on {}", config.bind_addr);
     let listener = tokio::net::TcpListener::bind(config.bind_addr).await?;
     // with the peer address, for the activity log's client IP
-    axum::serve(listener, app.into_make_service_with_connect_info::<SocketAddr>()).await?;
+    axum::serve(
+        listener,
+        app.into_make_service_with_connect_info::<SocketAddr>(),
+    )
+    .await?;
     Ok(())
 }
 

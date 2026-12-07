@@ -24,11 +24,17 @@ use rand::seq::SliceRandom;
 use rand::SeedableRng;
 use rusqlite::Connection;
 use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
 use uuid::Uuid;
 
 /// The point-value bands every test draws from, mirroring the fixed
 /// `CHECK (point_value IN (2, 3, 4))` buckets a topic is filed under.
 pub const TEST_POINT_VALUE_BANDS: [u8; 3] = [2, 3, 4];
+
+/// How long after the deadline the server still accepts an answer the
+/// client already held. Matches the Biomolekuly test grace so both test
+/// sections behave the same at the wire.
+pub const SUBMIT_GRACE_SECONDS: i64 = 60;
 
 /// How many questions each band contributes, per test kind: 3 bands x 5 =
 /// 15 questions for the úvodní test, 3 x 4 = 12 for the průběžný one. Read
@@ -60,6 +66,9 @@ pub struct TestSessionView {
     pub session_id: Uuid,
     pub time_limit_seconds: Option<u32>,
     pub started_at: DateTime<Utc>,
+    /// Server clock at the moment the session was created, so the client
+    /// can measure its clock offset instead of trusting the device clock.
+    pub server_now: DateTime<Utc>,
     pub questions: Vec<PracticeQuestion>,
 }
 
@@ -99,14 +108,19 @@ fn dedupe_templates(
 /// consecutive blocks.
 ///
 /// A template that fails to generate (its constraints are unsatisfiable for
-/// the sampled values) is skipped rather than failing the whole test, the
-/// same tolerance `commands::practice` already has for one-off generation
-/// failures: one bad template must not read as "this whole test is broken."
-/// The test fails outright only if every template failed. Unfilled bands
-/// (fewer eligible templates than the kind wants) are a hard error:
-/// `do_list_test_topics` only offers topics whose bands are all full for
-/// that kind, so a student reaching this means the teacher emptied a band
-/// in the meantime.
+/// the sampled values) is replaced from the same band's spares rather than
+/// silently shrinking the test — one bad template must never read as "this
+/// whole test is broken," and a student must never sit a shorter test than
+/// the kind promises. When a band runs out of spares the whole start fails
+/// with an explicit error: `do_list_test_topics` only offers topics whose
+/// bands are all full for that kind, so a student reaching this means the
+/// teacher emptied a band in the meantime.
+///
+/// The session row, every question attempt, and the clock all land inside
+/// one transaction: a failure midway rolls the whole session back instead
+/// of leaving orphan rows behind, and `started_at` is stamped only once the
+/// questions exist, so generation time is not taken off the student's
+/// clock (the deadline the server enforces uses the same stamp).
 pub fn do_start_test(
     conn: &Connection,
     user_id: &Uuid,
@@ -126,7 +140,8 @@ pub fn do_start_test(
     let per_band = payload.kind.questions_per_band();
 
     let mut rng = StdRng::seed_from_u64(entropy_seed());
-    let mut selected: Vec<(Uuid, crate::models::TemplateMode)> = Vec::new();
+    let mut selected: Vec<(u8, Uuid, crate::models::TemplateMode)> = Vec::new();
+    let mut spares: HashMap<u8, Vec<(Uuid, crate::models::TemplateMode)>> = HashMap::new();
     for band in TEST_POINT_VALUE_BANDS {
         let pool = dedupe_templates(PracticeRepo::list_template_ids(
             conn,
@@ -143,10 +158,19 @@ pub fn do_start_test(
         }
         let mut band_pool = pool;
         band_pool.shuffle(&mut rng);
-        selected.extend(band_pool.into_iter().take(per_band));
+        let mut band_pool = band_pool.into_iter();
+        for _ in 0..per_band {
+            if let Some((template_id, mode)) = band_pool.next() {
+                selected.push((band, template_id, mode));
+            }
+        }
+        // The rest of the band is a fallback pool: a template that cannot
+        // generate must not silently shrink the test.
+        spares.insert(band, band_pool.collect());
     }
     selected.shuffle(&mut rng);
 
+    let tx = conn.unchecked_transaction()?;
     let session = TestSessionRecord {
         id: Uuid::new_v4(),
         user_id: *user_id,
@@ -156,43 +180,86 @@ pub fn do_start_test(
         // question's real point value lives on its own practice_attempt.
         point_value: 0,
         time_limit_seconds: payload.time_limit_seconds,
+        // Provisional stamp so the attempt rows' foreign key has a session
+        // to point at; corrected to the real start below, after generation.
         started_at: Utc::now(),
         finished_at: None,
     };
-    TestSessionRepo::insert(conn, &session)?;
+    TestSessionRepo::insert(&tx, &session)?;
 
     let mut questions = Vec::with_capacity(selected.len());
-    for (position, (template_id, mode)) in selected.into_iter().enumerate() {
-        // Interactive tests (like interactive practice) keep the correct
-        // answer's position random; `build_question` already handles that
-        // via `force_correct_first = false` internally.
-        if let Ok(question) = build_question(
-            conn,
+    for (position, (band, template_id, mode)) in selected.into_iter().enumerate() {
+        questions.push(build_question_with_spares(
+            &tx,
             user_id,
             &payload.topic_id,
-            &template_id,
-            mode,
+            session.id,
+            position as i64,
+            band,
+            Some((template_id, mode)),
+            spares
+                .get_mut(&band)
+                .expect("every band was seeded into spares"),
             &mut rng,
-            Some(session.id),
-            Some(position as i64),
-            None,
-        ) {
-            questions.push(question);
-        }
+        )?);
     }
 
-    if questions.is_empty() {
-        return Err(DbError::Validation(
-            "Nepodařilo se vygenerovat žádnou otázku pro tento test".into(),
-        ));
-    }
+    // The clock starts when the questions exist, not when the row was
+    // inserted: generating 12–15 variants must not eat into the student's
+    // time (the deadline the server enforces reads this same stamp).
+    let started_at = Utc::now();
+    tx.execute(
+        "UPDATE test_sessions SET started_at = ?1 WHERE id = ?2",
+        rusqlite::params![started_at.to_rfc3339(), session.id],
+    )?;
+    tx.commit()?;
 
     Ok(TestSessionView {
         session_id: session.id,
         time_limit_seconds: session.time_limit_seconds,
-        started_at: session.started_at,
+        started_at,
+        server_now: Utc::now(),
         questions,
     })
+}
+
+/// Build one position's question from the band's chosen template, falling
+/// back through the band's spares while templates keep failing to generate.
+/// An attempt row is only written for a question that actually built (see
+/// `build_question`), so a consumed spare leaves no orphan behind. An
+/// exhausted spare list fails the whole start — callers surface it as an
+/// explicit "incomplete test" error instead of a silently shorter test.
+fn build_question_with_spares(
+    conn: &Connection,
+    user_id: &Uuid,
+    topic_id: &Uuid,
+    session_id: Uuid,
+    position: i64,
+    band: u8,
+    first: Option<(Uuid, crate::models::TemplateMode)>,
+    spares: &mut Vec<(Uuid, crate::models::TemplateMode)>,
+    rng: &mut StdRng,
+) -> Result<PracticeQuestion, DbError> {
+    let mut candidate = first;
+    while let Some((template_id, mode)) = candidate {
+        if let Ok(question) = build_question(
+            conn,
+            user_id,
+            topic_id,
+            &template_id,
+            mode,
+            rng,
+            Some(session_id),
+            Some(position),
+            None,
+        ) {
+            return Ok(question);
+        }
+        candidate = (!spares.is_empty()).then(|| spares.remove(0));
+    }
+    Err(DbError::Validation(format!(
+        "Nepodařilo se sestavit úplný test: v pásmu {band} bodů chybí použitelná otázka. Zkuste to znovu nebo kontaktujte vyučujícího."
+    )))
 }
 
 /// Mark a session finished and return its score summary. Idempotent: only
@@ -308,6 +375,48 @@ mod tests {
             SetRepo::add_template(conn, &sets[i % 3].id, &template.id).expect("add to set");
         }
 
+        sets
+    }
+
+    /// A template that can never generate: its formula is empty, so the
+    /// formula parser rejects it before a variant is produced. It still
+    /// links into a closed set, so the band sampler can draw it like any
+    /// other question.
+    fn insert_broken_template(
+        conn: &Connection,
+        name: &str,
+        point_value: u8,
+        index: usize,
+        sets: &[Set],
+    ) -> Uuid {
+        let template = Template::new(
+            format!("{name} {point_value}-{index}: rozbitá otázka [[X]] [Y]"),
+            String::new(),
+            "Y = X".into(),
+            None,
+            "g".into(),
+            point_value,
+        );
+        TemplateRepo::insert(conn, &template, &[], &[], None, &[]).expect("insert broken template");
+        let closed_set = sets
+            .iter()
+            .find(|s| s.mode == TemplateMode::Closed)
+            .expect("closed set");
+        SetRepo::add_template(conn, &closed_set.id, &template.id).expect("add broken template");
+        template.id
+    }
+
+    fn seed_broken_band(
+        conn: &Connection,
+        name: &str,
+        topic_id: Uuid,
+        point_value: u8,
+        count: usize,
+    ) -> Vec<Set> {
+        let (_, sets) = CategoryRepo::create(conn, topic_id, point_value).expect("create category");
+        for i in 0..count {
+            insert_broken_template(conn, name, point_value, i, &sets);
+        }
         sets
     }
 
@@ -520,6 +629,245 @@ mod tests {
                 .expect("collect")
         };
         assert_eq!(positions, (0..12i64).collect());
+    }
+
+    /// A template that fails to generate is replaced from the same band's
+    /// spares: the helper must return the spare's question, write exactly
+    /// one attempt row for the position, and never the broken template's.
+    #[test]
+    fn a_broken_template_is_replaced_by_a_same_band_spare() {
+        let conn = setup_conn();
+        let mut topic = Topic::new("Náhradní otázky".into());
+        topic.is_test = true;
+        topic.test_kind = TestOffer::Both;
+        TopicRepo::insert(&conn, &topic).expect("insert topic");
+        let sets = seed_band(&conn, "Náhradní otázky", topic.id, 2, 4);
+        let student = insert_student(&conn, "student");
+
+        let broken_id = insert_broken_template(&conn, "Rozbitá", 2, 0, &sets);
+        let good_id = PracticeRepo::list_template_ids(&conn, &topic.id, 2, None)
+            .expect("band templates")
+            .into_iter()
+            .map(|(id, _)| id)
+            .find(|id| *id != broken_id)
+            .expect("a good template from the seeded band");
+
+        let session = TestSessionRecord {
+            id: Uuid::new_v4(),
+            user_id: student,
+            topic_id: topic.id,
+            kind: TestKind::Prubezny,
+            point_value: 0,
+            time_limit_seconds: None,
+            started_at: Utc::now(),
+            finished_at: None,
+        };
+        TestSessionRepo::insert(&conn, &session).expect("insert session");
+
+        let mut spares = vec![(good_id, TemplateMode::Closed)];
+        let mut rng = StdRng::seed_from_u64(42);
+        let question = build_question_with_spares(
+            &conn,
+            &student,
+            &topic.id,
+            session.id,
+            7,
+            2,
+            Some((broken_id, TemplateMode::Closed)),
+            &mut spares,
+            &mut rng,
+        )
+        .expect("spare must replace the broken template");
+
+        assert_eq!(question.point_value, 2);
+        assert!(
+            !question.question_text.contains("rozbitá"),
+            "the broken template's text must not be served"
+        );
+        assert!(spares.is_empty(), "the spare was consumed");
+
+        // Exactly one attempt row, on the requested position, and it belongs
+        // to the replacement template.
+        let mut stmt = conn
+            .prepare(
+                "SELECT template_id, position FROM practice_attempts WHERE test_session_id = ?1",
+            )
+            .expect("prepare");
+        let rows: Vec<(Uuid, i64)> = stmt
+            .query_map(rusqlite::params![session.id], |row| {
+                Ok((row.get::<_, Uuid>(0)?, row.get::<_, i64>(1)?))
+            })
+            .expect("query")
+            .collect::<rusqlite::Result<_>>()
+            .expect("collect");
+        assert_eq!(rows.len(), 1, "the failed candidate left no orphan attempt");
+        assert_eq!(rows[0].0, good_id);
+        assert_eq!(rows[0].1, 7);
+    }
+
+    /// A full test must keep its promised size even when a band has broken
+    /// templates in it. The 2-point band holds exactly as many good
+    /// templates as the draw needs plus broken ones; whatever the shuffle
+    /// picks, every broken draw has a good spare to fall back to, so the
+    /// test still has 12 (or 15) questions on distinct positions.
+    #[test]
+    fn start_test_backfills_broken_templates_without_shrinking_the_test() {
+        for (kind, good_per_band, expected) in [
+            (TestKind::Prubezny, 4usize, 12usize),
+            (TestKind::Uvodni, 5, 15),
+        ] {
+            let conn = setup_conn();
+            let mut topic = Topic::new(format!("Záplata {expected}"));
+            topic.is_test = true;
+            topic.test_kind = TestOffer::Both;
+            TopicRepo::insert(&conn, &topic).expect("insert topic");
+            let sets = seed_band(
+                &conn,
+                &format!("Záplata {expected}"),
+                topic.id,
+                2,
+                good_per_band,
+            );
+            for i in 0..good_per_band {
+                insert_broken_template(&conn, "Rozbitá", 2, i, &sets);
+            }
+            seed_band(
+                &conn,
+                &format!("Záplata {expected}"),
+                topic.id,
+                3,
+                good_per_band,
+            );
+            seed_band(
+                &conn,
+                &format!("Záplata {expected}"),
+                topic.id,
+                4,
+                good_per_band,
+            );
+            let student = insert_student(&conn, &format!("student{expected}"));
+
+            let view = do_start_test(
+                &conn,
+                &student,
+                &StartTestPayload {
+                    topic_id: topic.id,
+                    kind,
+                    time_limit_seconds: Some(1200),
+                },
+            )
+            .expect("backfilled test must start");
+
+            assert_eq!(view.questions.len(), expected);
+            let mut per_band = std::collections::HashMap::new();
+            for question in &view.questions {
+                *per_band.entry(question.point_value).or_insert(0usize) += 1;
+                assert!(
+                    !question.question_text.contains("rozbitá"),
+                    "a broken template was served"
+                );
+            }
+            assert_eq!(per_band.get(&2), Some(&good_per_band));
+            assert_eq!(per_band.get(&3), Some(&good_per_band));
+            assert_eq!(per_band.get(&4), Some(&good_per_band));
+
+            let attempts: i64 = conn
+                .query_row(
+                    "SELECT COUNT(*) FROM practice_attempts WHERE test_session_id = ?1",
+                    rusqlite::params![view.session_id],
+                    |row| row.get(0),
+                )
+                .expect("count attempts");
+            assert_eq!(attempts, expected as i64);
+            let positions: std::collections::HashSet<i64> = {
+                let mut stmt = conn
+                    .prepare("SELECT position FROM practice_attempts WHERE test_session_id = ?1")
+                    .expect("prepare");
+                stmt.query_map(rusqlite::params![view.session_id], |row| row.get(0))
+                    .expect("query")
+                    .collect::<rusqlite::Result<_>>()
+                    .expect("collect")
+            };
+            assert_eq!(positions, (0..expected as i64).collect());
+        }
+    }
+
+    /// When every template of a band is broken there is nothing to fall back
+    /// to. The whole start must fail and leave no session and no orphan
+    /// attempts behind — a half-built test is worse than a clear error.
+    #[test]
+    fn a_wholly_broken_band_fails_the_start_and_rolls_back_everything() {
+        let conn = setup_conn();
+        let mut topic = Topic::new("Rozbité pásmo".into());
+        topic.is_test = true;
+        topic.test_kind = TestOffer::Both;
+        TopicRepo::insert(&conn, &topic).expect("insert topic");
+        seed_broken_band(&conn, "Rozbité", topic.id, 2, 4);
+        seed_band(&conn, "Rozbité pásmo", topic.id, 3, 4);
+        seed_band(&conn, "Rozbité pásmo", topic.id, 4, 4);
+        let student = insert_student(&conn, "student");
+
+        let result = do_start_test(
+            &conn,
+            &student,
+            &StartTestPayload {
+                topic_id: topic.id,
+                kind: TestKind::Prubezny,
+                time_limit_seconds: None,
+            },
+        );
+        assert!(
+            matches!(result, Err(DbError::Validation(_))),
+            "an exhausted band must surface as an error"
+        );
+
+        let sessions: i64 = conn
+            .query_row("SELECT COUNT(*) FROM test_sessions", [], |row| row.get(0))
+            .expect("count sessions");
+        let attempts: i64 = conn
+            .query_row("SELECT COUNT(*) FROM practice_attempts", [], |row| {
+                row.get(0)
+            })
+            .expect("count attempts");
+        assert_eq!(sessions, 0, "the failed start left a session behind");
+        assert_eq!(attempts, 0, "the failed start left attempts behind");
+    }
+
+    /// The session's clock starts when its questions exist, so the server
+    /// stamp and the client's offset reference are never before the
+    /// deadline's own start.
+    #[test]
+    fn start_test_clock_is_stamped_after_the_questions_exist() {
+        let conn = setup_conn();
+        let topic_id = seed_full_test_topic(&conn, "Roztoky");
+        let student = insert_student(&conn, "student");
+
+        let view = do_start_test(
+            &conn,
+            &student,
+            &StartTestPayload {
+                topic_id,
+                kind: TestKind::Prubezny,
+                time_limit_seconds: Some(60),
+            },
+        )
+        .expect("start test");
+
+        assert!(view.server_now >= view.started_at);
+        let stored: String = conn
+            .query_row(
+                "SELECT started_at FROM test_sessions WHERE id = ?1",
+                rusqlite::params![view.session_id],
+                |row| row.get(0),
+            )
+            .expect("stored started_at");
+        let stored = DateTime::parse_from_rfc3339(&stored)
+            .expect("rfc3339")
+            .with_timezone(&Utc);
+        assert_eq!(
+            stored, view.started_at,
+            "the enforced deadline must use the stamp the client was shown"
+        );
     }
 
     #[test]
@@ -813,12 +1161,12 @@ mod tests {
         )
         .expect("start test");
 
-        // Simulate the deadline having already passed, without depending on
-        // real wall-clock time in the test.
+        // Simulate the deadline and the whole grace window having already
+        // passed, without depending on real wall-clock time in the test.
         conn.execute(
             "UPDATE test_sessions SET started_at = ?1 WHERE id = ?2",
             rusqlite::params![
-                (Utc::now() - chrono::Duration::seconds(120)).to_rfc3339(),
+                (Utc::now() - chrono::Duration::seconds(180)).to_rfc3339(),
                 view.session_id,
             ],
         )
@@ -834,6 +1182,86 @@ mod tests {
             matches!(result, Err(DbError::Validation(_))),
             "grading after a timed session's deadline must be refused"
         );
+    }
+
+    /// The client auto-submits 30 s before the deadline so a slow network
+    /// still lands inside the server's 60 s grace window. That contract
+    /// only holds if an answer submitted at deadline + 30 s is accepted.
+    #[test]
+    fn submit_answer_inside_the_grace_window_is_still_accepted() {
+        let conn = setup_conn();
+        let topic_id = seed_full_test_topic(&conn, "Roztoky");
+        let student = insert_student(&conn, "student");
+
+        let view = do_start_test(
+            &conn,
+            &student,
+            &StartTestPayload {
+                topic_id,
+                kind: TestKind::Prubezny,
+                time_limit_seconds: Some(60),
+            },
+        )
+        .expect("start test");
+
+        // started_at + 60 s deadline = 30 s ago, i.e. 30 s into the grace.
+        conn.execute(
+            "UPDATE test_sessions SET started_at = ?1 WHERE id = ?2",
+            rusqlite::params![
+                (Utc::now() - chrono::Duration::seconds(90)).to_rfc3339(),
+                view.session_id,
+            ],
+        )
+        .expect("backdate session");
+
+        let payload = SubmitAnswerPayload {
+            attempt_id: view.questions[0].attempt_id,
+            selected_option: Some(1),
+            answers: None,
+        };
+        let result = do_submit_answer(&conn, &student, &payload);
+        assert!(
+            result.is_ok(),
+            "deadline + 30 s is inside the 60 s grace and must grade"
+        );
+    }
+
+    /// Just past deadline + 60 s the answer is rejected again; the grace is
+    /// a wire-delay allowance, not an extension of the test.
+    #[test]
+    fn submit_answer_past_the_grace_window_is_refused() {
+        let conn = setup_conn();
+        let topic_id = seed_full_test_topic(&conn, "Roztoky");
+        let student = insert_student(&conn, "student");
+
+        let view = do_start_test(
+            &conn,
+            &student,
+            &StartTestPayload {
+                topic_id,
+                kind: TestKind::Prubezny,
+                time_limit_seconds: Some(60),
+            },
+        )
+        .expect("start test");
+
+        // Deadline was 61 s ago: one second beyond the grace.
+        conn.execute(
+            "UPDATE test_sessions SET started_at = ?1 WHERE id = ?2",
+            rusqlite::params![
+                (Utc::now() - chrono::Duration::seconds(121)).to_rfc3339(),
+                view.session_id,
+            ],
+        )
+        .expect("backdate session");
+
+        let payload = SubmitAnswerPayload {
+            attempt_id: view.questions[0].attempt_id,
+            selected_option: Some(1),
+            answers: None,
+        };
+        let result = do_submit_answer(&conn, &student, &payload);
+        assert!(matches!(result, Err(DbError::Validation(_))));
     }
 
     #[test]

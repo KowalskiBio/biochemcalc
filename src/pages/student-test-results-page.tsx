@@ -8,8 +8,11 @@ import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card"
 import { useToast } from "@/hooks/use-toast"
 import { cs } from "@/i18n/cs"
 import { extractErrorMessage } from "@/lib/http"
+import { clearTestRun, loadTestRun, saveTestRun } from "@/lib/learning/test-draft"
 import { studentApi } from "@/lib/student-api"
+import { clockOffsetMs } from "@/lib/test-clock"
 import type { StartTestInput, TestResults, TestReviewItem } from "@/lib/types"
+import { useAuthStore } from "@/stores/auth-store"
 
 function formatMinutesSeconds(totalSeconds: number): string {
   const minutes = Math.floor(totalSeconds / 60)
@@ -17,31 +20,42 @@ function formatMinutesSeconds(totalSeconds: number): string {
   return `${minutes}:${String(seconds).padStart(2, "0")}`
 }
 
+interface ResultsRouteState {
+  results?: TestResults
+  review?: TestReviewItem[]
+  input?: StartTestInput
+}
+
 /**
- * The score summary shown once a test session is finished. Reads `results`
- * from router state – reloading this page loses it (there is no fetchable
- * session id yet), so the "start another test" action is the only way back.
- * `input` (the exact settings the finished test was started with) travels
- * alongside it, letting "Znovu" relaunch the identical configuration without
- * sending the student back through the whole setup form.
+ * The score summary shown once a test session is finished. The active page
+ * writes the results and per-question review into the local test draft before
+ * navigating here, so a reload can restore this screen even when the router
+ * state is gone. `input` (the exact settings the finished test was started
+ * with) travels alongside it, letting "Znovu" relaunch the identical
+ * configuration without sending the student back through the whole setup
+ * form.
  */
 export function StudentTestResultsPage() {
   const { toast } = useToast()
   const navigate = useNavigate()
   const location = useLocation()
-  const state = location.state as {
-    results?: TestResults
-    review?: TestReviewItem[]
-    input?: StartTestInput
-  } | null
-  const results = state?.results
-  const review = state?.review
-  const input = state?.input
+  const userId = useAuthStore((state) => state.user?.id)
+  const state = location.state as ResultsRouteState | null
+
+  const [stored, setStored] = useState<ReturnType<typeof loadTestRun>>(null)
+  const [recoveryChecked, setRecoveryChecked] = useState(false)
+  useEffect(() => {
+    setStored(loadTestRun(userId))
+    setRecoveryChecked(true)
+  }, [userId])
+
+  const results = state?.results ?? stored?.results
+  const review = state?.review ?? stored?.review
+  const input = state?.input ?? stored?.input
   /**
    * Both test kinds share this component, one route pair each. The kind
-   * comes from the start input that travelled here; without it (a reload
-   * that lost the router state) there is nothing to go back to but the mode
-   * picker.
+   * comes from the start input that travelled here; without it there is
+   * nothing to go back to but the mode picker.
    */
   const backToStart = input ? `/test/${input.kind}` : "/test"
 
@@ -59,15 +73,35 @@ export function StudentTestResultsPage() {
     setIsRetrying(true)
     try {
       const session = await studentApi.startTest(input)
-      navigate(`${backToStart}/active`, { state: { session, input } })
+      const offset = session.serverNow ? clockOffsetMs(session.serverNow, Date.now()) : 0
+      const resumable = { ...session, clockOffsetMs: offset }
+      clearTestRun(userId)
+      saveTestRun(userId, {
+        session: resumable,
+        input,
+        answers: {},
+        clockOffsetMs: offset,
+        failedAttemptIds: [],
+      })
+      navigate(`${backToStart}/active`, { state: { session: resumable, input } })
     } catch (error) {
       toast({ title: extractErrorMessage(error, cs.test.tryAgainError), variant: "destructive" })
     } finally {
       setIsRetrying(false)
     }
-  }, [input, isRetrying, backToStart, navigate, toast])
+  }, [input, isRetrying, userId, backToStart, navigate, toast])
 
   if (!results) {
+    if (!recoveryChecked) {
+      return (
+        <Card>
+          <CardContent className="flex items-center gap-2 py-8 text-muted-foreground">
+            <Loader2 className="size-4 animate-spin" />
+            {cs.test.starting}
+          </CardContent>
+        </Card>
+      )
+    }
     return (
       <Card>
         <CardHeader>

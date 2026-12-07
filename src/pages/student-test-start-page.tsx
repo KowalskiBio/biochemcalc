@@ -16,8 +16,11 @@ import { Skeleton } from "@/components/ui/skeleton"
 import { useToast } from "@/hooks/use-toast"
 import { cs } from "@/i18n/cs"
 import { extractErrorMessage } from "@/lib/http"
+import { clearTestRun, saveTestRun } from "@/lib/learning/test-draft"
 import { studentApi } from "@/lib/student-api"
+import { clockOffsetMs } from "@/lib/test-clock"
 import type { StartTestInput, TestKind, TestTopicOption } from "@/lib/types"
+import { useAuthStore } from "@/stores/auth-store"
 
 // Fixed per test kind for every student; there is deliberately no UI to change it.
 const TIME_LIMIT_MINUTES: Record<TestKind, number> = {
@@ -37,13 +40,14 @@ interface StudentTestStartPageProps {
  * průběžný one (12).
  *
  * Both kinds share this component, one route pair each. The generated
- * session is handed to `/test/{kind}/active` via router state rather than a
- * refetchable id: there is deliberately no "resume a session" endpoint yet,
- * so reloading the in-progress or results page loses it.
+ * session is handed to `/test/{kind}/active` via router state and mirrored
+ * into the per-account local draft, so a reload can resume it without a
+ * "resume a session" endpoint.
  */
 export function StudentTestStartPage({ kind }: StudentTestStartPageProps) {
   const { toast } = useToast()
   const navigate = useNavigate()
+  const userId = useAuthStore((state) => state.user?.id)
 
   const [testTopics, setTestTopics] = useState<TestTopicOption[]>([])
   const [isLoadingTopics, setIsLoadingTopics] = useState(true)
@@ -97,13 +101,25 @@ export function StudentTestStartPage({ kind }: StudentTestStartPageProps) {
       // pages know which kind they belong to (they share one component per
       // route pair), and so the results page can offer an instant "Znovu"
       // that repeats this exact configuration.
-      navigate(`/test/${kind}/active`, { state: { session, input } })
+      const offset = session.serverNow ? clockOffsetMs(session.serverNow, Date.now()) : 0
+      const resumable = { ...session, clockOffsetMs: offset }
+      // A new test replaces any previous draft. Persist immediately so even
+      // a reload between this response and the active page keeps the session.
+      clearTestRun(userId)
+      saveTestRun(userId, {
+        session: resumable,
+        input,
+        answers: {},
+        clockOffsetMs: offset,
+        failedAttemptIds: [],
+      })
+      navigate(`/test/${kind}/active`, { state: { session: resumable, input } })
     } catch (error) {
       toast({ title: extractErrorMessage(error, cs.test.startError), variant: "destructive" })
     } finally {
       setIsStarting(false)
     }
-  }, [topicId, kind, timeLimitMinutes, navigate, toast])
+  }, [topicId, kind, timeLimitMinutes, navigate, toast, userId])
 
   if (isLoadingTopics) {
     return (

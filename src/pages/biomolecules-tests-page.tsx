@@ -6,6 +6,7 @@ import {
   autopsyUsesDifferenceColours,
   StructureAutopsy,
 } from "@/components/biomolecules/structure-autopsy"
+import { BiomoleculeTestAnalytics } from "@/components/biomolecules/test-analytics"
 import { VerifiedScore } from "@/components/biomolecules/verified-score"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
@@ -753,6 +754,13 @@ export function BiomoleculesTestResultsPage() {
                           view={view}
                           allMolecules={allMolecules}
                           onDetail={(attempt) => setDetail({ username: attempt.username, attempt })}
+                        />
+                      )}
+                      {expanded && (
+                        <BiomoleculeTestAnalytics
+                          test={view.test}
+                          attempts={view.attempts}
+                          molecules={allMolecules}
                         />
                       )}
                       {detail !== null &&

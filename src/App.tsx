@@ -11,6 +11,7 @@ import { BiomoleculesPage } from "@/pages/biomolecules-page"
 import { BiomoleculesProjectionPage } from "@/pages/biomolecules-projection-page"
 import { BiomoleculesQuizPage } from "@/pages/biomolecules-quiz-page"
 import { BiomoleculesReportsPage } from "@/pages/biomolecules-reports-page"
+import { BiomoleculesResponseHistoryPage } from "@/pages/biomolecules-response-history-page"
 import { BiomoleculesStreakPage } from "@/pages/biomolecules-streak-page"
 import { BiomoleculesTestPage } from "@/pages/biomolecules-test-page"
 import { BiomoleculesTestResultPage } from "@/pages/biomolecules-test-result-page"
@@ -37,8 +38,10 @@ import { ProjektyPage } from "@/pages/projekty-page"
 import { RegisterPage } from "@/pages/register-page"
 import { ReportsPage } from "@/pages/reports-page"
 import { ResetPasswordPage } from "@/pages/reset-password-page"
+import { ReviewPage } from "@/pages/review-page"
 import { SetDetailPage } from "@/pages/set-detail-page"
 import { SettingsPage } from "@/pages/settings-page"
+import { StatisticsPage } from "@/pages/statistics-page"
 import { StudentHomePage } from "@/pages/student-home-page"
 import { StudentLeaderboardPage } from "@/pages/student-leaderboard-page"
 import { StudentPracticePage } from "@/pages/student-practice-page"
@@ -86,6 +89,7 @@ function TeacherRoutes() {
             <Route path="/constants" element={<ConstantsPage />} />
             <Route path="/history" element={<HistoryPage />} />
             <Route path="/hlaseni" element={<ReportsPage />} />
+            <Route path="/statistiky" element={<StatisticsPage />} />
           </>
         )}
         {hasBiomolecules && (
@@ -168,10 +172,15 @@ function StudentRoutes() {
           </>
         )}
         <Route path="/leaderboard" element={<StudentLeaderboardPage />} />
+        <Route path="/opakovani" element={<ReviewPage />} />
         {hasBiomolecules && (
           <>
             <Route path="/biomolekuly" element={<BiomoleculesPage />} />
             <Route path="/biomolekuly/procvicovani" element={<BiomoleculesQuizPage />} />
+            <Route
+              path="/biomolekuly/procvicovani/historie"
+              element={<BiomoleculesResponseHistoryPage />}
+            />
             <Route path="/biomolekuly/test" element={<BiomoleculesTestPage />} />
             <Route
               path="/biomolekuly/test/zadane/:testId/pisat"

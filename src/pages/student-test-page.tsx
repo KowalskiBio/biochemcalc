@@ -1,6 +1,6 @@
 import { AlertTriangle, Loader2, Timer } from "lucide-react"
 import { useCallback, useEffect, useMemo, useRef, useState } from "react"
-import { useLocation, useNavigate } from "react-router-dom"
+import { Navigate, useLocation, useNavigate } from "react-router-dom"
 
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
@@ -20,9 +20,17 @@ import { useCountdown } from "@/hooks/use-countdown"
 import { useToast } from "@/hooks/use-toast"
 import { cs } from "@/i18n/cs"
 import { extractErrorMessage } from "@/lib/http"
+import {
+  answersForRun,
+  loadTestRun,
+  type StoredTestRun,
+  saveTestRun,
+} from "@/lib/learning/test-draft"
 import { resolveOptionsPrecision } from "@/lib/math-utils"
 import { QuestionTextRenderer } from "@/lib/render-question-text"
 import { studentApi } from "@/lib/student-api"
+import { countCompleteAnswers, findInvalidOpenAnswers, validateOpenAnswer } from "@/lib/test-answer"
+import { autoSubmitMarginMs, clockOffsetMs } from "@/lib/test-clock"
 import type {
   PracticeAnswerResult,
   PracticeQuestion,
@@ -32,8 +40,18 @@ import type {
   TestSessionView,
 } from "@/lib/types"
 import { cn } from "@/lib/utils"
+import { useAuthStore } from "@/stores/auth-store"
 
 const OPTION_LABELS = ["a", "b", "c", "d", "e", "f"] as const
+
+/** Server refusals whose meaning is final: retrying cannot change them. */
+const ALREADY_GRADED = "vyhodnocena"
+const DEADLINE_PASSED = "Čas na test už vypršel"
+const TEST_FINISHED = "Test už byl ukončen"
+
+function isTerminalSubmissionRefusal(message: string): boolean {
+  return message.includes(DEADLINE_PASSED) || message.includes(TEST_FINISHED)
+}
 
 function formatMinutesSeconds(totalSeconds: number): string {
   const minutes = Math.floor(totalSeconds / 60)
@@ -156,124 +174,460 @@ function QuestionCard({
   )
 }
 
+interface TestRouteState {
+  session?: TestSessionView
+  input?: StartTestInput
+}
+
+/** An answer whose submission the server (or the network) rejected. */
+interface SubmissionFailure {
+  attemptId: string
+  message: string
+}
+
 /**
  * A fixed batch of questions generated all at once by `/test`, answered
- * together and graded only once submitted. The session is read from router
- * state rather than a fetchable id – there is no "resume" endpoint yet, so a
- * page reload here loses the in-progress test (the student must start over).
+ * together and graded only once submitted. The session and every keystroke
+ * are mirrored into local storage, so a reload (or a crash) resumes exactly
+ * where the student left off instead of losing a timed attempt.
  */
 export function StudentTestPage() {
   const { toast } = useToast()
   const navigate = useNavigate()
   const location = useLocation()
-  const state = location.state as { session?: TestSessionView; input?: StartTestInput } | null
-  const session = state?.session
-  const startInput = state?.input
+  const userId = useAuthStore((state) => state.user?.id)
+  const authStatus = useAuthStore((state) => state.status)
+  const routeState = location.state as TestRouteState | null
+  const routeSession = routeState?.session
+
+  const [recovered, setRecovered] = useState<StoredTestRun | null>(null)
+  const [recoveryChecked, setRecoveryChecked] = useState(false)
+  const [answersByAttempt, setAnswersByAttempt] = useState<Record<string, TestAnswer>>({})
+  const [gradedResults, setGradedResults] = useState<Record<string, PracticeAnswerResult>>({})
+  const [failedAttemptIds, setFailedAttemptIds] = useState<string[]>([])
+  const [failures, setFailures] = useState<SubmissionFailure[]>([])
+  const [isSubmitting, setIsSubmitting] = useState(false)
+  const [showConfirm, setShowConfirm] = useState(false)
+  const [clockOffset, setClockOffset] = useState(0)
+  const [autoMarginMs, setAutoMarginMs] = useState<number | null>(null)
+  const [hydratedSessionId, setHydratedSessionId] = useState<string>()
+  const [finishCompleted, setFinishCompleted] = useState(false)
+  const [autoRetryNonce, setAutoRetryNonce] = useState(0)
+  const autoSubmitted = useRef(false)
+  const submittingRef = useRef(false)
+  const autoRetryTimer = useRef<number | undefined>(undefined)
+
+  // Router state wins for a freshly started test; otherwise fall back to the
+  // local draft. Authentication resolves asynchronously after a reload.
+  useEffect(() => {
+    if (authStatus === "unknown") return
+    setRecovered(loadTestRun(userId))
+    setRecoveryChecked(true)
+  }, [userId, authStatus])
+
+  // A history entry can carry an older session than the draft (Back from a
+  // freshly restarted test, for example). The server stamps `startedAt`, so
+  // the newer session is the one the student is actually sitting; a stale
+  // route must not overwrite its draft or results.
+  const session = useMemo(() => {
+    if (routeSession && recovered && routeSession.sessionId !== recovered.session.sessionId) {
+      const routeStarted = Date.parse(routeSession.startedAt)
+      const storedStarted = Date.parse(recovered.session.startedAt)
+      if (Number.isFinite(routeStarted) && Number.isFinite(storedStarted)) {
+        return storedStarted > routeStarted ? recovered.session : routeSession
+      }
+    }
+    return routeSession ?? recovered?.session
+  }, [routeSession, recovered])
+
+  const sessionIsRoute =
+    routeSession != null && session != null && routeSession.sessionId === session.sessionId
+  const storedForSession =
+    recovered && session && recovered.session.sessionId === session.sessionId
+      ? recovered
+      : undefined
+  const startInput = sessionIsRoute
+    ? (routeState?.input ?? storedForSession?.input)
+    : storedForSession?.input
+
+  // Restore answers, verdicts, failures, and the measured clock for the
+  // exact session being shown. This is the only place that fills them in,
+  // and `hydratedSessionId` gates both persistence and auto-submit: before
+  // it matches, the state on screen is still the empty initial state and
+  // writing it back would clobber the real draft (or auto-submit a blank
+  // test over a restored one).
+  useEffect(() => {
+    if (!recoveryChecked || !session) return
+    const stored = storedForSession
+    if (stored) {
+      setAnswersByAttempt(answersForRun(stored, session.sessionId))
+      setFailedAttemptIds(stored.failedAttemptIds ?? [])
+      setFailures(stored.failures ?? [])
+      const restored: Record<string, PracticeAnswerResult> = {}
+      for (const item of stored.review ?? []) {
+        if (item.result) restored[item.question.attemptId] = item.result
+      }
+      setGradedResults(restored)
+    } else {
+      setAnswersByAttempt({})
+      setFailedAttemptIds([])
+      setFailures([])
+      setGradedResults({})
+    }
+
+    let offset = stored?.clockOffsetMs
+    if (offset == null && sessionIsRoute) offset = routeSession?.clockOffsetMs
+    if (offset == null && session.serverNow) {
+      offset = clockOffsetMs(session.serverNow, Date.now())
+    }
+    offset ??= 0
+    setClockOffset(offset)
+
+    // The auto-submit margin is decided once per session from the time left
+    // when it opened (a late start gets no early margin), not recomputed on
+    // every render.
+    if (session.timeLimitSeconds) {
+      const serverDeadline = Date.parse(session.startedAt) + session.timeLimitSeconds * 1000
+      const leftAtOpen = serverDeadline - (Date.now() + offset)
+      setAutoMarginMs(autoSubmitMarginMs(leftAtOpen))
+    } else {
+      setAutoMarginMs(null)
+    }
+    setHydratedSessionId(session.sessionId)
+  }, [recoveryChecked, session, storedForSession, sessionIsRoute, routeSession])
+
   /**
    * Both test kinds share this component, one route pair each. The kind
-   * comes from the start input that travelled here; without it (a reload
-   * that lost the router state) there is nothing to go back to but the mode
-   * picker.
+   * comes from the start input that travelled here (or the recovered
+   * draft); without it there is nothing to go back to but the mode picker.
    */
   const backToStart = startInput ? `/test/${startInput.kind}` : "/test"
 
-  const [answersByAttempt, setAnswersByAttempt] = useState<Record<string, TestAnswer>>({})
-  const [isSubmitting, setIsSubmitting] = useState(false)
-  const [showConfirm, setShowConfirm] = useState(false)
-  const autoSubmitted = useRef(false)
+  // Persist the full resumable snapshot, including already-graded verdicts
+  // and any rejected submissions that still need a retry. Gated on the
+  // session being hydrated so the pre-restore empty state can never win.
+  useEffect(() => {
+    if (!userId || !session || hydratedSessionId !== session.sessionId) return
+    const review: TestReviewItem[] = session.questions.map((question) => ({
+      question,
+      answer: answersByAttempt[question.attemptId] ?? {},
+      result: gradedResults[question.attemptId],
+    }))
+    const previous = loadTestRun(userId)
+    const sameSession = previous?.session.sessionId === session.sessionId ? previous : undefined
+    const run: StoredTestRun = {
+      session,
+      input: startInput,
+      answers: answersByAttempt,
+      clockOffsetMs: clockOffset,
+      results: sameSession?.results,
+      review,
+      failedAttemptIds,
+      failures,
+    }
+    saveTestRun(userId, run)
+  }, [
+    userId,
+    session,
+    startInput,
+    answersByAttempt,
+    gradedResults,
+    clockOffset,
+    failedAttemptIds,
+    failures,
+    hydratedSessionId,
+  ])
 
-  const deadlineMs = useMemo(() => {
+  const deadlineDeviceMs = useMemo(() => {
     if (!session?.timeLimitSeconds) return undefined
-    return new Date(session.startedAt).getTime() + session.timeLimitSeconds * 1000
-  }, [session])
+    const serverDeadline = Date.parse(session.startedAt) + session.timeLimitSeconds * 1000
+    return serverDeadline - clockOffset
+  }, [session, clockOffset])
 
-  const { remainingSeconds, expired } = useCountdown(deadlineMs)
+  // Auto-submit fires shortly before the real deadline so the answers reach
+  // the server inside its submission grace window, not after it.
+  const autoSubmitDeadlineMs = useMemo(() => {
+    if (deadlineDeviceMs == null || autoMarginMs == null) return undefined
+    return deadlineDeviceMs - autoMarginMs
+  }, [deadlineDeviceMs, autoMarginMs])
 
-  const answeredCount = session
-    ? session.questions.filter((q) => {
-        const a = answersByAttempt[q.attemptId]
-        if (!a) return false
-        return q.mode === "closed"
-          ? a.selectedOption != null
-          : (a.answers ?? []).every((v) => v.trim() !== "")
-      }).length
-    : 0
+  const { remainingSeconds, expired } = useCountdown(deadlineDeviceMs)
+  const { expired: autoSubmitExpired } = useCountdown(autoSubmitDeadlineMs)
 
-  const handleFinish = useCallback(async () => {
-    if (!session || isSubmitting) return
-    setIsSubmitting(true)
-    try {
-      // Grade every answered question, keeping each verdict so the results
-      // page can show what was right/wrong per question rather than just the
-      // aggregate score – a skipped question naturally stays ungraded (the
-      // server only reveals its correct answer once one is submitted).
-      const outcomes = await Promise.allSettled(
-        session.questions.map(
-          async (question): Promise<{ attemptId: string; result: PracticeAnswerResult } | null> => {
-            const answer = answersByAttempt[question.attemptId]
-            if (!answer) return null
-            if (question.mode === "closed") {
-              if (answer.selectedOption == null) return null
-              const result = await studentApi.submitAnswer({
-                attemptId: question.attemptId,
-                selectedOption: answer.selectedOption,
-              })
-              return { attemptId: question.attemptId, result }
-            }
-            // `\u2212`: a real minus sign pasted from a rendered value.
-            const parsed = (answer.answers ?? []).map((v) =>
-              Number(
-                v
-                  .trim()
-                  .replace(/\u2212/g, "-")
-                  .replace(",", "."),
-              ),
-            )
-            if (parsed.length === 0 || parsed.some((v) => !Number.isFinite(v))) {
-              return null
-            }
-            const result = await studentApi.submitAnswer({
-              attemptId: question.attemptId,
-              answers: parsed,
-            })
-            return { attemptId: question.attemptId, result }
-          },
-        ),
-      )
+  const answeredCount = session ? countCompleteAnswers(session.questions, answersByAttempt) : 0
 
-      const resultsByAttempt = new Map<string, PracticeAnswerResult>()
-      for (const outcome of outcomes) {
-        if (outcome.status === "fulfilled" && outcome.value) {
-          resultsByAttempt.set(outcome.value.attemptId, outcome.value.result)
+  const scheduleAutoRetry = useCallback(() => {
+    if (autoRetryTimer.current != null) window.clearTimeout(autoRetryTimer.current)
+    autoRetryTimer.current = window.setTimeout(() => {
+      setAutoRetryNonce((nonce) => nonce + 1)
+    }, 5000)
+  }, [])
+
+  useEffect(
+    () => () => {
+      if (autoRetryTimer.current != null) window.clearTimeout(autoRetryTimer.current)
+    },
+    [],
+  )
+
+  const handleFinish = useCallback(
+    async ({ auto = false }: { auto?: boolean } = {}) => {
+      if (!session || submittingRef.current) return
+      if (hydratedSessionId !== session.sessionId) return
+
+      // A half-filled or malformed open answer must not silently become a
+      // skipped question: make the student fix it first. Auto-submit cannot
+      // block (the deadline is absolute), so there it leaves the question
+      // untouched in the review instead.
+      if (!auto) {
+        const issues = findInvalidOpenAnswers(session.questions, answersByAttempt)
+        if (issues.length > 0) {
+          const numbers = [...new Set(issues.map((issue) => issue.index + 1))].sort((a, b) => a - b)
+          toast({
+            title: cs.test.invalidAnswersTitle,
+            description: cs.test.invalidAnswersDetail.replace("{questions}", numbers.join(", ")),
+            variant: "destructive",
+          })
+          return
         }
       }
 
-      const review: TestReviewItem[] = session.questions.map((question) => ({
-        question,
-        answer: answersByAttempt[question.attemptId] ?? {},
-        result: resultsByAttempt.get(question.attemptId),
-      }))
+      submittingRef.current = true
+      setIsSubmitting(true)
+      const terminal = { waived: false }
+      try {
+        // Grade every answered question, keeping each verdict so the results
+        // page can show what was right/wrong per question. A skipped question
+        // naturally stays ungraded; a *rejected* submission is different — it
+        // must be surfaced instead of silently turning into a skipped answer.
+        const resultsByAttempt = new Map<string, PracticeAnswerResult>()
+        for (const [attemptId, result] of Object.entries(gradedResults)) {
+          resultsByAttempt.set(attemptId, result)
+        }
+        const rejected: SubmissionFailure[] = []
 
-      const results = await studentApi.finishTest({ sessionId: session.sessionId })
-      navigate(`${backToStart}/results`, {
-        state: { results, review, input: startInput },
-        replace: true,
-      })
-    } catch (error) {
-      toast({ title: extractErrorMessage(error, cs.test.finishError), variant: "destructive" })
-    } finally {
-      setIsSubmitting(false)
-    }
-  }, [session, answersByAttempt, isSubmitting, startInput, backToStart, navigate, toast])
+        const outcomes = await Promise.allSettled(
+          session.questions.map(
+            async (
+              question,
+            ): Promise<{
+              attemptId: string
+              result: PracticeAnswerResult | null
+            } | null> => {
+              if (resultsByAttempt.has(question.attemptId)) return null
+              const answer = answersByAttempt[question.attemptId]
+              if (!answer) return null
 
+              const classifyFailure = (error: unknown): null => {
+                const message = extractErrorMessage(error, cs.test.finishError)
+                if (message.includes(ALREADY_GRADED)) {
+                  // The first response was lost, so the retry hits a row the
+                  // server already graded. The answer counts; only its
+                  // verdict is unavailable for the review. Both modes use
+                  // this same server error.
+                  return null
+                }
+                if (isTerminalSubmissionRefusal(message)) {
+                  // The server's clock is final. Keep the answers it did
+                  // accept and finish anyway instead of dead-ending on a
+                  // rejection that can never succeed.
+                  terminal.waived = true
+                  return null
+                }
+                rejected.push({ attemptId: question.attemptId, message })
+                return null
+              }
+
+              if (question.mode === "closed") {
+                if (answer.selectedOption == null) return null
+                try {
+                  const result = await studentApi.submitAnswer({
+                    attemptId: question.attemptId,
+                    selectedOption: answer.selectedOption,
+                  })
+                  return { attemptId: question.attemptId, result }
+                } catch (error) {
+                  classifyFailure(error)
+                  return null
+                }
+              }
+
+              const validation = validateOpenAnswer(question, answer)
+              const anyFilled = (answer.answers ?? []).some((value) => value.trim() !== "")
+              if (!anyFilled) return null
+              if (!validation.complete || !validation.valid) {
+                // Manual finish was blocked above; auto-submit reaches here
+                // only with an answer it cannot send, so it stays ungraded.
+                return null
+              }
+              try {
+                const result = await studentApi.submitAnswer({
+                  attemptId: question.attemptId,
+                  answers: validation.parsed,
+                })
+                return { attemptId: question.attemptId, result }
+              } catch (error) {
+                classifyFailure(error)
+                return null
+              }
+            },
+          ),
+        )
+
+        for (const outcome of outcomes) {
+          if (outcome.status === "fulfilled" && outcome.value?.result) {
+            resultsByAttempt.set(outcome.value.attemptId, outcome.value.result)
+          }
+        }
+
+        const nextGraded: Record<string, PracticeAnswerResult> = {}
+        for (const [attemptId, result] of resultsByAttempt) nextGraded[attemptId] = result
+        setGradedResults(nextGraded)
+
+        const review: TestReviewItem[] = session.questions.map((question) => ({
+          question,
+          answer: answersByAttempt[question.attemptId] ?? {},
+          result: resultsByAttempt.get(question.attemptId),
+        }))
+
+        if (rejected.length > 0) {
+          const ids = rejected.map((failure) => failure.attemptId)
+          setFailedAttemptIds(ids)
+          setFailures(rejected)
+          if (userId) {
+            saveTestRun(userId, {
+              session,
+              input: startInput,
+              answers: answersByAttempt,
+              clockOffsetMs: clockOffset,
+              review,
+              failedAttemptIds: ids,
+              failures: rejected,
+            })
+          }
+          toast({
+            title: cs.test.submitRejected.replace("{count}", String(rejected.length)),
+            description: rejected[0]?.message,
+            variant: "destructive",
+          })
+          return
+        }
+        setFailedAttemptIds([])
+        setFailures([])
+
+        const results = await studentApi.finishTest({ sessionId: session.sessionId })
+        if (userId) {
+          saveTestRun(userId, {
+            session,
+            input: startInput,
+            answers: answersByAttempt,
+            clockOffsetMs: clockOffset,
+            results,
+            review,
+            failedAttemptIds: [],
+            failures: [],
+          })
+        }
+        setFinishCompleted(true)
+        if (terminal.waived) {
+          toast({ title: cs.test.graceExpiredNotice })
+        }
+        const resultsPath = startInput ? `${backToStart}/results` : null
+        if (resultsPath) {
+          navigate(resultsPath, {
+            state: { results, review, input: startInput },
+            replace: true,
+          })
+        } else {
+          // An old draft without the start input has no per-kind results
+          // route to return to; the test itself is still finished.
+          navigate("/test", { replace: true })
+        }
+      } catch (error) {
+        if (auto) {
+          // A failed auto-submit must not stay latched: retry shortly, and
+          // the countdown/visibility tick will also get another chance.
+          autoSubmitted.current = false
+          scheduleAutoRetry()
+        }
+        toast({ title: extractErrorMessage(error, cs.test.finishError), variant: "destructive" })
+      } finally {
+        submittingRef.current = false
+        setIsSubmitting(false)
+      }
+    },
+    [
+      session,
+      hydratedSessionId,
+      gradedResults,
+      answersByAttempt,
+      userId,
+      startInput,
+      clockOffset,
+      backToStart,
+      navigate,
+      toast,
+      scheduleAutoRetry,
+    ],
+  )
+
+  const handleFinishRef = useRef(handleFinish)
   useEffect(() => {
-    if (!expired || autoSubmitted.current || !session) return
+    handleFinishRef.current = handleFinish
+  }, [handleFinish])
+
+  // `autoRetryNonce` is deliberately a dependency: a failed automatic
+  // submission rearms the effect through this timer-driven value.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: intentional retry trigger
+  useEffect(() => {
+    if (!autoSubmitExpired || autoSubmitted.current || !session) return
+    if (hydratedSessionId !== session.sessionId) return
+    if (submittingRef.current) return
     autoSubmitted.current = true
-    toast({ title: cs.test.timeUpMessage })
-    void handleFinish()
-  }, [expired, session, handleFinish, toast])
+    toast({ title: cs.test.autoSubmitMessage })
+    void handleFinishRef.current({ auto: true })
+  }, [autoSubmitExpired, session, hydratedSessionId, toast, autoRetryNonce])
+
+  // Leaving while the final submissions are in flight can orphan an answer
+  // between the client and the server.
+  useEffect(() => {
+    if (!isSubmitting) return
+    const warn = (event: BeforeUnloadEvent) => {
+      event.preventDefault()
+      event.returnValue = ""
+    }
+    window.addEventListener("beforeunload", warn)
+    return () => window.removeEventListener("beforeunload", warn)
+  }, [isSubmitting])
+
+  // A draft that already reached the results screen belongs there; this also
+  // covers a reload that lost the results page's router state.
+  if (session && storedForSession?.results) {
+    const target = startInput ? `/test/${startInput.kind}/results` : "/test"
+    return (
+      <Navigate
+        to={target}
+        replace
+        state={{
+          results: storedForSession.results,
+          review: storedForSession.review,
+          input: storedForSession.input,
+        }}
+      />
+    )
+  }
 
   if (!session) {
+    if (!recoveryChecked) {
+      return (
+        <Card>
+          <CardContent className="flex items-center gap-2 py-8 text-muted-foreground">
+            <Loader2 className="size-4 animate-spin" />
+            {cs.test.starting}
+          </CardContent>
+        </Card>
+      )
+    }
     return (
       <Card>
         <CardHeader>
@@ -286,6 +640,11 @@ export function StudentTestPage() {
       </Card>
     )
   }
+
+  const failedQuestionNumbers = failedAttemptIds
+    .map((attemptId) => session.questions.findIndex((q) => q.attemptId === attemptId) + 1)
+    .filter((position) => position > 0)
+    .sort((a, b) => a - b)
 
   return (
     <div className="space-y-6">
@@ -311,6 +670,33 @@ export function StudentTestPage() {
         </div>
       </div>
 
+      {expired && finishCompleted && (
+        <p className="text-sm text-muted-foreground">{cs.test.timeUpMessage}</p>
+      )}
+
+      {failedAttemptIds.length > 0 && (
+        <Card className="border-destructive/50 bg-destructive/5">
+          <CardContent className="space-y-3 py-4">
+            <p className="flex items-start gap-2 font-medium text-destructive">
+              <AlertTriangle className="mt-0.5 size-4 shrink-0" />
+              {cs.test.submitRejectedTitle}
+            </p>
+            <p className="text-sm text-muted-foreground">
+              {cs.test.submitRejectedDetail
+                .replace("{questions}", failedQuestionNumbers.join(", "))
+                .replace("{count}", String(failedAttemptIds.length))}
+            </p>
+            {failures.length > 0 && (
+              <p className="text-xs text-muted-foreground">{failures[0]?.message}</p>
+            )}
+            <Button onClick={() => void handleFinish()} disabled={isSubmitting}>
+              {isSubmitting ? <Loader2 className="size-4 mr-2 animate-spin" /> : null}
+              {isSubmitting ? cs.test.submitting : cs.test.retrySubmit}
+            </Button>
+          </CardContent>
+        </Card>
+      )}
+
       <div className="space-y-4">
         {session.questions.map((question, index) => (
           <QuestionCard
@@ -318,7 +704,7 @@ export function StudentTestPage() {
             index={index}
             question={question}
             answer={answersByAttempt[question.attemptId] ?? {}}
-            disabled={isSubmitting}
+            disabled={isSubmitting || gradedResults[question.attemptId] != null}
             onChange={(next) =>
               setAnswersByAttempt((prev) => ({ ...prev, [question.attemptId]: next }))
             }
@@ -326,7 +712,11 @@ export function StudentTestPage() {
         ))}
       </div>
 
-      <Button onClick={() => setShowConfirm(true)} disabled={isSubmitting} size="lg">
+      <Button
+        onClick={() => (failedAttemptIds.length > 0 ? void handleFinish() : setShowConfirm(true))}
+        disabled={isSubmitting}
+        size="lg"
+      >
         {isSubmitting ? <Loader2 className="size-4 mr-2 animate-spin" /> : null}
         {isSubmitting ? cs.test.submitting : cs.test.submitButton}
       </Button>

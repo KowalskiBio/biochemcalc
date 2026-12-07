@@ -391,6 +391,9 @@ fn clone_template(
     new_template.decoy_formula = src.decoy_formula.clone();
     new_template.alternative_formula = src.alternative_formula.clone();
     new_template.alternative_significant_digits = src.alternative_significant_digits;
+    // A duplicated question keeps its teacher explanation: the copy is
+    // answered by students exactly like the original.
+    new_template.explanation_text = src.explanation_text.clone();
 
     let old_links = TemplateRepo::get_variables(tx, old_template_id)?;
     for link in &old_links {
@@ -930,6 +933,10 @@ pub struct UpdateTemplateWithVariablesPayload {
     pub alternative_formula: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub alternative_significant_digits: Option<u8>,
+    /// Teacher-authored student feedback. `None` (field omitted by an older
+    /// bundle) preserves the stored text; `Some("")` explicitly clears it.
+    #[serde(default)]
+    pub explanation_text: Option<String>,
     pub variable_mutations: Vec<VariableMutation>,
     pub constants: Vec<TemplateConstantInput>,
     pub constraint: Option<ConstraintInput>,
@@ -953,6 +960,10 @@ pub struct CreateTemplatePayload {
     pub alternative_formula: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub alternative_significant_digits: Option<u8>,
+    /// Teacher-authored student feedback; see
+    /// `UpdateTemplateWithVariablesPayload::explanation_text`.
+    #[serde(default)]
+    pub explanation_text: String,
     pub variables: Vec<TemplateVariableInput>,
     pub constants: Vec<TemplateConstantInput>,
     pub constraint: Option<ConstraintInput>,
@@ -1067,6 +1078,7 @@ pub(crate) fn do_create_template(
     template.force_scientific = payload.force_scientific;
     template.alternative_formula = payload.alternative_formula;
     template.alternative_significant_digits = payload.alternative_significant_digits;
+    template.explanation_text = payload.explanation_text;
     let variables = build_template_variables(template.id, &payload.variables);
     let constants = build_template_constants(template.id, &payload.constants);
     let constraint = build_constraint(template.id, payload.constraint);
@@ -1216,6 +1228,10 @@ pub struct UpdateTemplatePayload {
     pub alternative_formula: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub alternative_significant_digits: Option<u8>,
+    /// Teacher-authored student feedback; see
+    /// `UpdateTemplateWithVariablesPayload::explanation_text`.
+    #[serde(default)]
+    pub explanation_text: Option<String>,
     pub variables: Vec<TemplateVariableInput>,
     pub constants: Vec<TemplateConstantInput>,
     pub constraint: Option<ConstraintInput>,
@@ -1246,6 +1262,12 @@ pub(crate) fn do_update_template(
             ));
         }
     }
+    // Older clients do not send this field; preserve what the teacher already
+    // wrote instead of wiping it on every full-template update.
+    let explanation_text = match payload.explanation_text {
+        Some(text) => text,
+        None => TemplateRepo::get_by_id(conn, &payload.id)?.explanation_text,
+    };
     let template = Template {
         id: payload.id,
         question_text: payload.question_text,
@@ -1259,12 +1281,13 @@ pub(crate) fn do_update_template(
         decoy_formula: None,
         alternative_formula: payload.alternative_formula,
         alternative_significant_digits: payload.alternative_significant_digits,
+        explanation_text,
         created_at: Utc::now(),
     };
 
     let tx = conn.unchecked_transaction()?;
     tx.execute(
-        "UPDATE templates SET question_text=?2, formula=?3, equation_text=?4, numeric_answer=?5, result_unit=?6, point_value=?7, significant_digits=?8, force_scientific=?9, alternative_formula=?10, alternative_significant_digits=?11, created_at=?12 WHERE id=?1",
+        "UPDATE templates SET question_text=?2, formula=?3, equation_text=?4, numeric_answer=?5, result_unit=?6, point_value=?7, significant_digits=?8, force_scientific=?9, alternative_formula=?10, alternative_significant_digits=?11, explanation_text=?12, created_at=?13 WHERE id=?1",
         rusqlite::params![
             template.id,
             template.question_text,
@@ -1277,6 +1300,7 @@ pub(crate) fn do_update_template(
             template.force_scientific,
             template.alternative_formula,
             template.alternative_significant_digits,
+            template.explanation_text,
             template.created_at.to_rfc3339(),
         ],
     )?;
@@ -1445,11 +1469,17 @@ pub fn apply_template_variable_mutations(
         decoy_formula: None,
         alternative_formula: payload.alternative_formula.clone(),
         alternative_significant_digits: payload.alternative_significant_digits,
+        // `None` means "this writer does not manage explanations" (for
+        // example a point-value move), so keep the existing teacher text.
+        explanation_text: payload
+            .explanation_text
+            .clone()
+            .unwrap_or_else(|| old_template.explanation_text.clone()),
         created_at: Utc::now(),
     };
 
     tx.execute(
-        "UPDATE templates SET question_text=?2, formula=?3, equation_text=?4, numeric_answer=?5, result_unit=?6, point_value=?7, significant_digits=?8, force_scientific=?9, alternative_formula=?10, alternative_significant_digits=?11, created_at=?12 WHERE id=?1",
+        "UPDATE templates SET question_text=?2, formula=?3, equation_text=?4, numeric_answer=?5, result_unit=?6, point_value=?7, significant_digits=?8, force_scientific=?9, alternative_formula=?10, alternative_significant_digits=?11, explanation_text=?12, created_at=?13 WHERE id=?1",
         rusqlite::params![
             template.id,
             template.question_text,
@@ -1462,6 +1492,7 @@ pub fn apply_template_variable_mutations(
             template.force_scientific,
             template.alternative_formula,
             template.alternative_significant_digits,
+            template.explanation_text,
             template.created_at.to_rfc3339(),
         ],
     )?;
@@ -2175,6 +2206,7 @@ mod tests {
             force_scientific: false,
             decoys: Vec::new(),
             alternative_formula: None,
+            explanation_text: None,
             variable_mutations: Vec::new(),
             constants: Vec::new(),
             constraint: None,
@@ -2892,6 +2924,7 @@ mod tests {
                 constraint_type: ConstraintType::Sd,
             }),
             alternative_significant_digits: None,
+            explanation_text: String::new(),
         };
 
         let template = do_create_template(&conn, payload).expect("create template");
@@ -3106,5 +3139,74 @@ mod tests {
         assert_eq!(rc.constraint_type, ConstraintType::Range);
         assert_eq!(rc.min_result, Some(0.2));
         assert_eq!(rc.max_result, None);
+    }
+
+    #[test]
+    fn explanation_updates_preserve_omitted_text_and_allow_explicit_clear() {
+        let state = setup();
+        let conn = state.db.lock().expect("lock");
+        let (_, _, _, template_id) = create_topic_category_set_template(&conn);
+
+        let with_explanation = |explanation_text| UpdateTemplateWithVariablesPayload {
+            explanation_text,
+            ..build_payload(template_id)
+        };
+
+        let saved = apply_template_variable_mutations(
+            &conn,
+            with_explanation(Some("Nejdřív převeď jednotky.".into())),
+        )
+        .expect("save explanation");
+        assert_eq!(saved.explanation_text, "Nejdřív převeď jednotky.");
+
+        // A writer that does not know about the field (older cached bundle,
+        // point-value move) must not erase the teacher's text.
+        let preserved =
+            apply_template_variable_mutations(&conn, with_explanation(None)).expect("preserve");
+        assert_eq!(preserved.explanation_text, "Nejdřív převeď jednotky.");
+
+        let cleared =
+            apply_template_variable_mutations(&conn, with_explanation(Some(String::new())))
+                .expect("clear explanation");
+        assert_eq!(cleared.explanation_text, "");
+    }
+
+    #[test]
+    fn plain_template_update_preserves_omitted_explanation() {
+        let state = setup();
+        let conn = state.db.lock().expect("lock");
+        let (_, _, _, template_id) = create_topic_category_set_template(&conn);
+
+        conn.execute(
+            "UPDATE templates SET explanation_text = 'Zachovej mě' WHERE id = ?1",
+            rusqlite::params![template_id],
+        )
+        .expect("seed explanation");
+        let existing = TemplateRepo::get_by_id(&conn, &template_id).expect("existing template");
+
+        let updated = do_update_template(
+            &conn,
+            UpdateTemplatePayload {
+                id: template_id,
+                question_text: existing.question_text,
+                formula: existing.formula,
+                equation_text: existing.equation_text,
+                numeric_answer: existing.numeric_answer,
+                result_unit: existing.result_unit,
+                point_value: existing.point_value,
+                significant_digits: existing.significant_digits,
+                force_scientific: existing.force_scientific,
+                decoys: Vec::new(),
+                alternative_formula: existing.alternative_formula,
+                alternative_significant_digits: existing.alternative_significant_digits,
+                explanation_text: None,
+                variables: Vec::new(),
+                constants: Vec::new(),
+                constraint: None,
+            },
+        )
+        .expect("update without explanation");
+
+        assert_eq!(updated.explanation_text, "Zachovej mě");
     }
 }

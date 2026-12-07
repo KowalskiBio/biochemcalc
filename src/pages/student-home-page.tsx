@@ -1,4 +1,13 @@
-import { ArrowRight, Atom, ClipboardList, Flag, FlaskConical, Timer, Trophy } from "lucide-react"
+import {
+  ArrowRight,
+  Atom,
+  ClipboardList,
+  Flag,
+  FlaskConical,
+  Repeat,
+  Timer,
+  Trophy,
+} from "lucide-react"
 import { type ReactNode, useEffect, useMemo, useState } from "react"
 import { Link } from "react-router-dom"
 
@@ -22,6 +31,7 @@ import { type Biomolecule, biomoleculesApi } from "@/lib/biomolecules-api"
 import { fnv1a } from "@/lib/fnv1a"
 import { moleculeFacts, TRAIT, traitOf } from "@/lib/molecules"
 import { parseProjection } from "@/lib/molecules/render/projection"
+import type { LearningReviewSummary } from "@/lib/student-api"
 import { studentApi } from "@/lib/student-api"
 import type { Section, TestKind, TestTopicOption } from "@/lib/types"
 import { useAuthStore } from "@/stores/auth-store"
@@ -300,6 +310,66 @@ function boardsFor(section: Section): BoardSource[] {
   ]
 }
 
+function ReviewCard({ allowed }: { allowed: Section[] }) {
+  const [summaries, setSummaries] = useState<LearningReviewSummary[] | null>(null)
+
+  useEffect(() => {
+    let cancelled = false
+    studentApi
+      .reviewSummary()
+      .then((loaded) => {
+        if (!cancelled) setSummaries(loaded)
+      })
+      .catch(() => {
+        if (!cancelled) setSummaries([])
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [])
+
+  const visible = (summaries ?? []).filter((entry) => allowed.includes(entry.section))
+  const due = visible.reduce((sum, entry) => sum + entry.due, 0)
+  const total = visible.reduce((sum, entry) => sum + entry.total, 0)
+  const mastered = visible.reduce((sum, entry) => sum + entry.mastered, 0)
+
+  // Hide until the student has answered at least one question — an always
+  // present empty card would just be noise on a fresh account.
+  if (total === 0) return null
+
+  return (
+    <section className="space-y-4" aria-labelledby="home-review">
+      <div id="home-review">
+        <SectionHeading
+          icon={Repeat}
+          title={cs.review.homeTitle}
+          description={cs.review.homeDescription}
+          action={
+            <Button asChild variant="ghost" size="sm">
+              <Link to="/opakovani">
+                {cs.review.homeOpen}
+                <ArrowRight />
+              </Link>
+            </Button>
+          }
+        />
+      </div>
+      <Card>
+        <CardContent className="flex flex-wrap items-center justify-between gap-3 py-4">
+          <p className="text-sm font-medium">
+            {due > 0 ? cs.review.dueCount.replace("{count}", String(due)) : cs.review.homeEmpty}
+          </p>
+          {mastered > 0 && (
+            <Badge variant="secondary">
+              {cs.review.masteredCount.replace("{count}", String(mastered))}
+            </Badge>
+          )}
+        </CardContent>
+      </Card>
+    </section>
+  )
+}
+
 /**
  * The student's place on each board of the current section. Boards come
  * ranked from the server, so a rank is the student's row index + 1.
@@ -527,6 +597,7 @@ export function StudentHomePage() {
 
       <div className="grid items-start gap-6 lg:grid-cols-3">
         <div className="space-y-8 lg:col-span-2">
+          <ReviewCard allowed={allowed} />
           <OpenTests allowed={allowed} section={section} />
           <Standings section={section} />
         </div>

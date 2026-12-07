@@ -71,6 +71,12 @@ pub struct Template {
     /// template-level `significant_digits` applies to it as well.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub alternative_significant_digits: Option<u8>,
+    /// Teacher-authored feedback shown to students after this question is
+    /// graded — the only solution text a student ever sees. Never the
+    /// formula or the numeric answer. Empty means "not written yet", and
+    /// `#[serde(default)]` keeps pre-v69 JSON payloads deserializable.
+    #[serde(default)]
+    pub explanation_text: String,
     pub created_at: DateTime<Utc>,
 }
 
@@ -96,6 +102,7 @@ impl Template {
             decoy_formula: None,
             alternative_formula: None,
             alternative_significant_digits: None,
+            explanation_text: String::new(),
             created_at: Utc::now(),
         }
     }

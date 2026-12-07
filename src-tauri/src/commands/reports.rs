@@ -424,6 +424,7 @@ mod tests {
                 point_value: 2,
                 mode: None,
                 set_id: None,
+                template_id: None,
             },
         )
         .expect("serve question")

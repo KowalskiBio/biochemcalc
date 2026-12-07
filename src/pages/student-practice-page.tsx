@@ -1,5 +1,6 @@
 import { Check, Flag, Loader2, RefreshCw, Target, X } from "lucide-react"
-import { useCallback, useEffect, useMemo, useState } from "react"
+import { useCallback, useEffect, useMemo, useRef, useState } from "react"
+import { useSearchParams } from "react-router-dom"
 import { ReportQuestionDialog } from "@/components/practice/report-question-dialog"
 
 import { Badge } from "@/components/ui/badge"
@@ -67,6 +68,20 @@ export function StudentPracticePage() {
   const [isLoadingTopics, setIsLoadingTopics] = useState(true)
   const [topicId, setTopicId] = useState<string>("")
   const [pointValue, setPointValue] = useState<string>("")
+  /**
+   * Mastery review deep link: `?topic=&difficulty=&template=` opens the due
+   * template directly inside its topic. Applied once, after the topic list
+   * loads; the forced template drops away after the first question so the
+   * rest of the session is ordinary practice in the same topic.
+   */
+  const [searchParams] = useSearchParams()
+  const reviewLinkRef = useRef({
+    topicId: searchParams.get("topic"),
+    difficulty: searchParams.get("difficulty"),
+    templateId: searchParams.get("template"),
+  })
+  const autoStartRef = useRef(false)
+  const [templateId, setTemplateId] = useState<string | null>(null)
   /** Empty string means "any set": drawn from all of them, the original behavior. */
   const [setId, setSetId] = useState<string>("")
   /** Empty string means "either": mixed at random, the original behavior. */
@@ -111,6 +126,19 @@ export function StudentPracticePage() {
       .then((loaded) => {
         if (cancelled) return
         setTopics(loaded)
+        // A mastery-review deep link preselects its topic/difficulty (only
+        // when both still exist) and auto-starts the first question.
+        const link = reviewLinkRef.current
+        const topic = loaded.find((candidate) => candidate.id === link.topicId)
+        const difficulty = topic?.difficulties.find(
+          (candidate) => String(candidate.pointValue) === link.difficulty,
+        )
+        if (topic && difficulty) {
+          setTopicId(topic.id)
+          setPointValue(String(difficulty.pointValue))
+          if (link.templateId) setTemplateId(link.templateId)
+          autoStartRef.current = true
+        }
       })
       .catch((error) => {
         if (cancelled) return
@@ -139,6 +167,7 @@ export function StudentPracticePage() {
         setPointValue("")
       }
       setSetId("")
+      setTemplateId(null)
       setQuestion(null)
       setResult(null)
     },
@@ -158,11 +187,18 @@ export function StudentPracticePage() {
         // question-type filter something to actually restrict.
         mode: setId ? undefined : modeFilter || undefined,
         setId: setId || undefined,
+        templateId: templateId ?? undefined,
       })
       setQuestion(next)
+      // The review jump is a one-shot: from here the session continues as
+      // ordinary practice in the same topic and difficulty.
+      setTemplateId(null)
       setOpenAnswers(next.answerSlots.map(() => ""))
     } catch (error) {
       setQuestion(null)
+      // A review template that no longer exists must not block practice:
+      // drop it so the next attempt draws an ordinary question.
+      setTemplateId(null)
       toast({
         title: extractErrorMessage(error, cs.student.generationError),
         variant: "destructive",
@@ -170,7 +206,14 @@ export function StudentPracticePage() {
     } finally {
       setIsGenerating(false)
     }
-  }, [topicId, pointValue, modeFilter, setId, toast])
+  }, [topicId, pointValue, modeFilter, setId, templateId, toast])
+
+  // Auto-start a review deep link once its topic and difficulty are applied.
+  useEffect(() => {
+    if (!autoStartRef.current || !topicId || !pointValue) return
+    autoStartRef.current = false
+    void loadQuestion()
+  }, [topicId, pointValue, loadQuestion])
 
   const handleSubmit = useCallback(async () => {
     if (!question || result) return
@@ -299,6 +342,7 @@ export function StudentPracticePage() {
                 onValueChange={(value) => {
                   setPointValue(value)
                   setSetId("")
+                  setTemplateId(null)
                   setQuestion(null)
                   setResult(null)
                 }}
@@ -331,6 +375,7 @@ export function StudentPracticePage() {
                 value={setId || "any"}
                 onValueChange={(value) => {
                   setSetId(value === "any" ? "" : value)
+                  setTemplateId(null)
                   setQuestion(null)
                   setResult(null)
                 }}
@@ -358,6 +403,7 @@ export function StudentPracticePage() {
                 value={selectedSet ? selectedSet.mode : modeFilter || "either"}
                 onValueChange={(value) => {
                   setModeFilter(value === "either" ? "" : (value as TemplateMode))
+                  setTemplateId(null)
                   setQuestion(null)
                   setResult(null)
                 }}
@@ -441,8 +487,7 @@ export function StudentPracticePage() {
                       const label = OPTION_LABELS[rowIdx] ?? String(rowIdx + 1)
                       const option = rowIdx + 1
                       const isSelected = selectedOption === option
-                      const isTheAnswer =
-                        result?.correctOption === option || result?.alternateOption === option
+                      const gotItRight = result != null && isSelected && result.correct
                       const gotItWrong = result != null && isSelected && !result.correct
 
                       return (
@@ -455,7 +500,7 @@ export function StudentPracticePage() {
                             "flex items-center gap-2 rounded-md border px-3 py-2 text-left text-sm transition-colors",
                             !result && isSelected && "border-primary bg-primary/10",
                             !result && !isSelected && "hover:bg-muted/50",
-                            isTheAnswer && "border-green-500 bg-green-50 dark:bg-green-950/30",
+                            gotItRight && "border-green-500 bg-green-50 dark:bg-green-950/30",
                             gotItWrong && "border-destructive bg-destructive/10",
                           )}
                         >
@@ -486,36 +531,47 @@ export function StudentPracticePage() {
                   </div>
                 ) : (
                   <div className="flex flex-wrap gap-3">
-                    {question.answerSlots.map((slot, slotIdx) => (
-                      <div key={slot.symbol ?? slotIdx} className="flex items-center gap-2">
-                        <Input
-                          id={`answer-${slotIdx}`}
-                          inputMode="decimal"
-                          autoComplete="off"
-                          placeholder={cs.student.answerPlaceholder}
-                          value={openAnswers[slotIdx] ?? ""}
-                          disabled={result != null || isSubmitting}
-                          className="w-28"
-                          onChange={(e) =>
-                            setOpenAnswers((prev) =>
-                              prev.map((value, idx) => (idx === slotIdx ? e.target.value : value)),
-                            )
-                          }
-                          onKeyDown={(e) => {
-                            if (e.key === "Enter") {
-                              e.preventDefault()
-                              void (result ? loadQuestion() : handleSubmit())
+                    {question.answerSlots.map((slot, slotIdx) => {
+                      const slotResult = result?.slotResults?.[slotIdx]
+                      return (
+                        <div key={slot.symbol ?? slotIdx} className="flex items-center gap-2">
+                          <Input
+                            id={`answer-${slotIdx}`}
+                            inputMode="decimal"
+                            autoComplete="off"
+                            placeholder={cs.student.answerPlaceholder}
+                            value={openAnswers[slotIdx] ?? ""}
+                            disabled={result != null || isSubmitting}
+                            className={cn(
+                              "w-28",
+                              slotResult?.correct === true &&
+                                "border-green-500 bg-green-50 dark:bg-green-950/30",
+                              slotResult?.correct === false &&
+                                "border-destructive bg-destructive/10",
+                            )}
+                            onChange={(e) =>
+                              setOpenAnswers((prev) =>
+                                prev.map((value, idx) =>
+                                  idx === slotIdx ? e.target.value : value,
+                                ),
+                              )
                             }
-                          }}
-                        />
-                        {(slot.unit ?? question.resultUnit) && (
-                          <UnitRenderer
-                            unit={slot.unit ?? question.resultUnit}
-                            className="text-sm font-medium text-foreground"
+                            onKeyDown={(e) => {
+                              if (e.key === "Enter") {
+                                e.preventDefault()
+                                void (result ? loadQuestion() : handleSubmit())
+                              }
+                            }}
                           />
-                        )}
-                      </div>
-                    ))}
+                          {(slot.unit ?? question.resultUnit) && (
+                            <UnitRenderer
+                              unit={slot.unit ?? question.resultUnit}
+                              className="text-sm font-medium text-foreground"
+                            />
+                          )}
+                        </div>
+                      )
+                    })}
                   </div>
                 )}
 
@@ -541,23 +597,11 @@ export function StudentPracticePage() {
                         </span>
                       )}
                     </p>
-                    {!result.correct && (
-                      <p className="text-sm text-muted-foreground">
-                        {result.correctAnswers.length > 1
-                          ? cs.student.correctAnswersAre
-                          : cs.student.correctAnswerIs}{" "}
-                        {result.correctAnswers.map((answer, idx) => (
-                          <span key={answer.symbol ?? idx}>
-                            {idx > 0 && "; "}
-                            <FormattedResult
-                              value={answer.value}
-                              unit={answer.unit ?? question.resultUnit}
-                              significantDigits={question.answerSlots[idx]?.significantDigits}
-                              notation={question.forceScientific ? "scientific" : "normal"}
-                            />
-                          </span>
-                        ))}
-                      </p>
+                    {result.explanation && (
+                      <div className="space-y-1">
+                        <p className="text-sm font-medium">{cs.test.reviewExplanation}</p>
+                        <p className="text-sm text-muted-foreground">{result.explanation}</p>
+                      </div>
                     )}
                   </div>
                 )}

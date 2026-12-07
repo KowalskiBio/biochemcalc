@@ -114,6 +114,7 @@ export function TemplateDialog({
     resultUnit: "",
     pointValue: 2,
     mode: "closed",
+    explanationText: "",
     variables: [],
     constants: [],
     constraint: undefined,
@@ -162,6 +163,7 @@ export function TemplateDialog({
         resultUnit: initialValues.resultUnit ?? "",
         pointValue: initialValues.pointValue ?? 2,
         mode: initialValues.mode ?? "closed",
+        explanationText: initialValues.explanationText ?? "",
         variables: initialValues.variables ?? [],
         constants: initialValues.constants ?? [],
         constraint: initialValues.constraint,
@@ -315,6 +317,7 @@ export function TemplateDialog({
         resultUnit: required(formData.resultUnit, "resultUnit"),
         pointValue: required(formData.pointValue, "pointValue"),
         mode: required(formData.mode, "mode"),
+        explanationText: formData.explanationText ?? "",
         variables: formData.variables ?? [],
         constants: formData.constants ?? [],
         constraint: formData.constraint,
@@ -387,6 +390,18 @@ export function TemplateDialog({
               className={cn(formInputVariants())}
               placeholder={cs.templates.equationTextPlaceholder}
             />
+          </div>
+
+          <div className="space-y-2">
+            <Label htmlFor="explanationText">{cs.templates.explanationLabel}</Label>
+            <Textarea
+              id="explanationText"
+              value={formData.explanationText ?? ""}
+              onChange={(e) => handleChange("explanationText", e.target.value)}
+              className={cn(formInputVariants(), "min-h-[80px]")}
+              placeholder={cs.templates.explanationPlaceholder}
+            />
+            <p className="text-xs text-muted-foreground">{cs.templates.explanationHelp}</p>
           </div>
 
           <div className="grid grid-cols-2 gap-4">

@@ -1049,6 +1049,7 @@ mod tests {
             decoy_formula: None,
             alternative_formula: None,
             alternative_significant_digits: None,
+            explanation_text: String::new(),
             created_at: Utc::now(),
         }
     }
@@ -2299,6 +2300,7 @@ mod tests {
             decoy_formula: None,
             alternative_formula: None,
             alternative_significant_digits: None,
+            explanation_text: String::new(),
             created_at: Utc::now(),
         }
     }
@@ -2468,6 +2470,7 @@ mod tests {
             decoy_formula: None,
             alternative_formula: None,
             alternative_significant_digits: None,
+            explanation_text: String::new(),
             created_at: Utc::now(),
         };
         let variant = make_closed_variant();
@@ -2508,6 +2511,7 @@ mod tests {
             decoy_formula: None,
             alternative_formula: None,
             alternative_significant_digits: None,
+            explanation_text: String::new(),
             created_at: Utc::now(),
         };
         let variant = Variant {

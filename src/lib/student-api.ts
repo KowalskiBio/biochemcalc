@@ -22,6 +22,34 @@ import type {
   TestTopicOption,
 } from "./types"
 
+/** One item in the student's cross-session mastery queue. */
+export interface LearningReviewItem {
+  section: "calculations" | "biomolecules"
+  itemKey: string
+  /** Opaque, section-specific data needed to reopen the same material. */
+  context: Record<string, unknown>
+  dueAt: string
+  intervalDays: number
+  successStreak: number
+  lastCorrect: boolean | null
+  lastAnsweredAt: string | null
+  updatedAt: string
+}
+
+export interface LearningReviewSummary {
+  section: "calculations" | "biomolecules"
+  due: number
+  total: number
+  mastered: number
+}
+
+export interface RecordReviewAnswerInput {
+  section: "calculations" | "biomolecules"
+  itemKey: string
+  context: Record<string, unknown>
+  correct: boolean
+}
+
 /**
  * `/api/student/*` – the practice generator and leaderboard, the only API
  * surface a student account can reach (`/api/cmd/*` is teacher-only). The
@@ -90,4 +118,19 @@ export const studentApi = {
 
   streakLeaderboard: (input: StreakLeaderboardInput): Promise<StreakLeaderboardEntry[]> =>
     httpRequest<StreakLeaderboardEntry[]>("/api/student/streak-leaderboard", input),
+
+  /** The student's mastery queue, optionally limited to one section/due items. */
+  reviewItems: (input?: {
+    section?: "calculations" | "biomolecules"
+    dueOnly?: boolean
+  }): Promise<LearningReviewItem[]> =>
+    httpRequest<LearningReviewItem[]>("/api/student/review/items", input ?? {}),
+
+  /** Due/total/mastered counts per section for the home page. */
+  reviewSummary: (): Promise<LearningReviewSummary[]> =>
+    httpRequest<LearningReviewSummary[]>("/api/student/review/summary", {}),
+
+  /** Record one biomolecule answer in the mastery queue (calculations are recorded server-side). */
+  recordReviewAnswer: (input: RecordReviewAnswerInput): Promise<LearningReviewItem> =>
+    httpRequest<LearningReviewItem>("/api/student/review/record", input),
 }

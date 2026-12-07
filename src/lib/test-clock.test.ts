@@ -32,6 +32,23 @@ describe("test clock", () => {
     expect(autoSubmitMarginMs(600_000)).toBe(30_000)
     expect(autoSubmitMarginMs(20_000)).toBe(0)
   })
+
+  it("uses the whole window for a late start, including the boundary", () => {
+    expect(autoSubmitMarginMs(60_000)).toBe(0)
+    expect(autoSubmitMarginMs(0)).toBe(0)
+    expect(autoSubmitMarginMs(-1)).toBe(0)
+    expect(autoSubmitMarginMs(60_001)).toBe(30_000)
+  })
+
+  it("submits a late start at the deadline, inside the server grace", () => {
+    // A test opened with 30 s left must fire at the deadline itself; the
+    // server accepts answers until deadline + 60 s.
+    const offset = clockOffsetMs(SERVER, serverMs + 5_000)
+    const deadlineDevice = Date.parse(DEADLINE) - offset
+    const autoAt = deadlineDevice - autoSubmitMarginMs(30_000)
+    expect(autoAt).toBe(Date.parse(DEADLINE) - offset)
+    expect(autoAt + 60_000).toBeGreaterThanOrEqual(Date.parse(DEADLINE))
+  })
 })
 
 describe("formatCountdown", () => {

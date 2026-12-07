@@ -344,6 +344,7 @@ export function TemplatesPage() {
             resultUnit: selectedTemplate.resultUnit,
             pointValue: selectedTemplate.pointValue,
             mode: selectedTemplate.mode,
+            explanationText: selectedTemplate.explanationText ?? "",
             variables: selectedTemplate.variables,
             constants: selectedTemplate.constants,
             constraint: selectedTemplate.constraint,

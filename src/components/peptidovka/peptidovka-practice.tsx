@@ -11,6 +11,7 @@ import { cs } from "@/i18n/cs"
 import type { PeptidovkaMode } from "@/lib/biomolecules-api"
 import { isChainCorrect } from "@/lib/peptides"
 import { normalizeChainInput } from "@/lib/peptides/answer"
+import { type ChainDiffOperation, type ChainDiffResult, diffChainAnswer } from "@/lib/peptides/diff"
 import { cn } from "@/lib/utils"
 
 const peptidovkaStrings = cs.peptidovka
@@ -26,9 +27,73 @@ function aminoAcidCountLabel(count: number): string {
   return form.replace("{count}", String(count))
 }
 
+/**
+ * Position-by-position alignment of the typed chain against the expected
+ * one, built from the diff engine's operations: matched residues line up in
+ * place, substitutions show both letters, and an inserted/missing residue
+ * shows a dash on the side it does not belong to.
+ */
+function ChainDiffRows({ diff }: { diff: ChainDiffResult }) {
+  const columns = diff.operations.map((operation: ChainDiffOperation) => {
+    const mismatch = operation.type !== "match"
+    const typed = operation.typed ?? "–"
+    const expected = operation.expected ?? "–"
+    // Operation positions are unique across the alignment, so this is a
+    // stable key without falling back to the array index.
+    const key = `${operation.type}-${operation.expectedPosition ?? "x"}-${operation.typedPosition ?? "x"}`
+    return (
+      <div key={key} className="flex min-w-[1.6rem] flex-col items-center gap-0.5">
+        <span
+          className={cn(
+            "font-mono text-base font-semibold",
+            operation.typed === null && "text-muted-foreground/40",
+            mismatch && operation.typed !== null && "text-destructive",
+            !mismatch && operation.typed !== null && "text-foreground",
+          )}
+        >
+          {typed}
+        </span>
+        <span
+          className={cn(
+            "font-mono text-base",
+            operation.expected === null && "text-muted-foreground/40",
+            mismatch && operation.expected !== null && "font-semibold text-accent",
+            !mismatch && operation.expected !== null && "text-muted-foreground",
+          )}
+        >
+          {expected}
+        </span>
+      </div>
+    )
+  })
+
+  return (
+    <div className="space-y-1.5">
+      <p className="font-mono text-[10px] uppercase tracking-[0.18em] text-muted-foreground">
+        {practiceStrings.comparePositions}
+      </p>
+      <div className="overflow-x-auto rounded-[4px] border bg-muted/30 px-3 py-2">
+        <div className="flex items-start gap-1">
+          <div className="mr-1 flex min-w-[1.6rem] flex-col items-center gap-0.5 pt-0.5">
+            <span className="text-[10px] font-medium uppercase text-muted-foreground">
+              {practiceStrings.rowYou}
+            </span>
+            <span className="text-[10px] font-medium uppercase text-muted-foreground">
+              {practiceStrings.rowCorrect}
+            </span>
+          </div>
+          {columns}
+        </div>
+      </div>
+    </div>
+  )
+}
+
 interface Verdict {
   typed: string
   correct: boolean
+  /** Alignment of the typed chain against the expected one, for the review. */
+  diff: ChainDiffResult
 }
 
 /**
@@ -91,7 +156,11 @@ export function PeptidovkaPractice({ mode, onExit }: { mode: PeptidovkaMode; onE
     if (peptide === null || !canSubmit || gradingRef.current) return
     gradingRef.current = true
     const correct = isChainCorrect(value, peptide.expected)
-    setVerdict({ typed: normalizeChainInput(value), correct })
+    setVerdict({
+      typed: normalizeChainInput(value),
+      correct,
+      diff: diffChainAnswer(value, peptide.expected),
+    })
     setStats((current) => ({
       answered: current.answered + 1,
       correct: current.correct + (correct ? 1 : 0),
@@ -260,6 +329,7 @@ export function PeptidovkaPractice({ mode, onExit }: { mode: PeptidovkaMode; onE
                 </p>
               </div>
             </div>
+            {!verdict.correct && <ChainDiffRows diff={verdict.diff} />}
             <div className="flex flex-wrap gap-2">
               <Button onClick={next} autoFocus>
                 {practiceStrings.next}

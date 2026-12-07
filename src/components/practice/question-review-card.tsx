@@ -11,11 +11,11 @@ import { cn } from "@/lib/utils"
 const OPTION_LABELS = ["a", "b", "c", "d", "e", "f"] as const
 
 /**
- * One finished test question, read-only: the selected (or typed) answer
- * highlighted red if it was wrong, the actual correct option or value
- * highlighted green. A question the student skipped shows neither – the
- * server never reveals an unanswered attempt's correct answer, so there is
- * nothing here to highlight beyond "unanswered".
+ * One finished test question, read-only. The student's own selection is
+ * highlighted green/red by the verdict, never the correct option or value:
+ * a review explains which of *their* answers were right, and — when the
+ * teacher wrote one — shows the authored explanation. A question the
+ * student skipped shows neither.
  */
 export function QuestionReviewCard({ index, item }: { index: number; item: TestReviewItem }) {
   const { question, answer, result } = item
@@ -69,8 +69,7 @@ export function QuestionReviewCard({ index, item }: { index: number; item: TestR
               const label = OPTION_LABELS[rowIdx] ?? String(rowIdx + 1)
               const option = rowIdx + 1
               const isSelected = answer.selectedOption === option
-              const isTheAnswer =
-                result?.correctOption === option || result?.alternateOption === option
+              const gotItRight = isSelected && result?.correct
               const gotItWrong = isSelected && result != null && !result.correct
 
               return (
@@ -79,7 +78,7 @@ export function QuestionReviewCard({ index, item }: { index: number; item: TestR
                   className={cn(
                     "flex items-center gap-2 rounded-md border px-3 py-2 text-left text-sm",
                     isSelected && !result && "border-primary bg-primary/10",
-                    isTheAnswer && "border-green-500 bg-green-50 dark:bg-green-950/30",
+                    gotItRight && "border-green-500 bg-green-50 dark:bg-green-950/30",
                     gotItWrong && "border-destructive bg-destructive/10",
                   )}
                 >
@@ -113,13 +112,14 @@ export function QuestionReviewCard({ index, item }: { index: number; item: TestR
             <div className="flex flex-wrap gap-3">
               {question.answerSlots.map((slot, slotIdx) => {
                 const typed = answer.answers?.[slotIdx]?.trim()
+                const slotCorrect = result?.slotResults?.[slotIdx]?.correct ?? result?.correct
                 return (
                   <div
                     key={slot.symbol ?? slotIdx}
                     className={cn(
                       "flex items-center gap-2 rounded-md border px-3 py-2 text-sm",
                       result &&
-                        (result.correct
+                        (slotCorrect
                           ? "border-green-500 bg-green-50 dark:bg-green-950/30"
                           : "border-destructive bg-destructive/10"),
                     )}
@@ -135,24 +135,13 @@ export function QuestionReviewCard({ index, item }: { index: number; item: TestR
                 )
               })}
             </div>
-            {result && !result.correct && (
-              <p className="text-sm text-muted-foreground">
-                {result.correctAnswers.length > 1
-                  ? cs.student.correctAnswersAre
-                  : cs.student.correctAnswerIs}{" "}
-                {result.correctAnswers.map((correctAnswer, idx) => (
-                  <span key={correctAnswer.symbol ?? idx}>
-                    {idx > 0 && "; "}
-                    <FormattedResult
-                      value={correctAnswer.value}
-                      unit={correctAnswer.unit ?? question.resultUnit}
-                      significantDigits={question.answerSlots[idx]?.significantDigits}
-                      notation={question.forceScientific ? "scientific" : "normal"}
-                    />
-                  </span>
-                ))}
-              </p>
-            )}
+          </div>
+        )}
+
+        {result?.explanation && (
+          <div className="space-y-1">
+            <p className="text-sm font-medium">{cs.test.reviewExplanation}</p>
+            <p className="text-sm text-muted-foreground">{result.explanation}</p>
           </div>
         )}
       </CardContent>
