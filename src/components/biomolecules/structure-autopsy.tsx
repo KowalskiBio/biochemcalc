@@ -124,9 +124,9 @@ function structureOptionForMolecule(
 
 /**
  * Resolve the two structures behind a wrong answer. Structure answers already
- * carry their depiction; name answers need it looked up from the quiz pool.
- * Only structure-recognition questions opt into the latter so letter and
- * characteristic questions keep their existing feedback.
+ * carry their depiction; name/abbreviation answers need it looked up from the
+ * quiz pool. Only structure-recognition questions opt into the latter so
+ * letter-to-name and characteristic questions keep their existing feedback.
  */
 export function autopsyPairFor(
   question: Pick<QuizQuestion, "type">,
@@ -138,7 +138,9 @@ export function autopsyPairFor(
   if (selected.display === "structure" && correct.display === "structure") {
     return { selected, correct }
   }
-  if (question.type !== "structureToName") return null
+  if (question.type !== "structureToName" && question.type !== "structureToLetter") {
+    return null
+  }
   const selectedStructure = structureOptionForMolecule(selected, molecules)
   const correctStructure = structureOptionForMolecule(correct, molecules)
   if (selectedStructure === null || correctStructure === null) return null

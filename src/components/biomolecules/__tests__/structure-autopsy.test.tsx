@@ -58,6 +58,10 @@ function nameOption(molecule: QuizMolecule, correct: boolean): QuizOption {
   return { key: molecule.id, display: "name", moleculeId: molecule.id, correct }
 }
 
+function letterOption(molecule: QuizMolecule, correct: boolean): QuizOption {
+  return { key: molecule.id, display: "letter", moleculeId: molecule.id, correct }
+}
+
 describe("StructureAutopsy", () => {
   it("renders selected and correct projections with their names and exact Czech explanation", () => {
     const html = renderToStaticMarkup(
@@ -123,6 +127,55 @@ describe("StructureAutopsy", () => {
     )
     expect(html).toContain("glutamin")
     expect(html).toContain("serin")
+  })
+
+  it("compares the named molecules when a structure-to-abbreviation answer is a letter", () => {
+    const selected = letterOption(GLUTAMINE, false)
+    const correct = letterOption(SERINE, true)
+    const question: QuizQuestion = {
+      type: "structureToLetter",
+      targetId: SERINE.id,
+      prompt: { kind: "structure", text: "", smiles: SERINE.smiles },
+      options: [selected, correct],
+    }
+    const pair = autopsyPairFor(question, selected, correct, [GLUTAMINE, SERINE])
+    expect(pair?.selected).toMatchObject({
+      display: "structure",
+      moleculeId: GLUTAMINE.id,
+      smiles: GLUTAMINE.smiles,
+    })
+    expect(pair?.correct).toMatchObject({
+      display: "structure",
+      moleculeId: SERINE.id,
+      smiles: SERINE.smiles,
+    })
+  })
+
+  it("uses the structure options directly for abbreviation-to-structure answers", () => {
+    const selected: QuizOption = {
+      key: GLUTAMINE.id,
+      display: "structure",
+      moleculeId: GLUTAMINE.id,
+      correct: false,
+      smiles: GLUTAMINE.smiles,
+    }
+    const correct: QuizOption = {
+      key: SERINE.id,
+      display: "structure",
+      moleculeId: SERINE.id,
+      correct: true,
+      smiles: SERINE.smiles,
+    }
+    const question: QuizQuestion = {
+      type: "letterToStructure",
+      targetId: SERINE.id,
+      prompt: { kind: "letter", text: "S" },
+      options: [selected, correct],
+    }
+    expect(autopsyPairFor(question, selected, correct, [GLUTAMINE, SERINE])).toEqual({
+      selected,
+      correct,
+    })
   })
 
   it("does not add structure comparison to unrelated text questions", () => {
