@@ -133,13 +133,28 @@ export function compareStructures(
   let mcs: Mol | null = null
   let molecules: InstanceType<RdkitModule["MolList"]> | null = null
   try {
+    // Canonical isomeric SMILES is a trustworthy identity fast path. Besides
+    // avoiding MCS work, it prevents independent symmetric-ring matches from
+    // inventing differences between equivalent SMILES traversals.
+    if (selectedMol.get_smiles() === correctMol.get_smiles()) {
+      return {
+        selected: { atoms: new Set<number>(), bonds: new Set<number>() },
+        correct: { atoms: new Set<number>(), bonds: new Set<number>() },
+        commonAtomCount: selectedMol.get_num_atoms(),
+        missingFromSelected: 0,
+        extraInSelected: 0,
+        stereochemistry: false,
+        hasDifference: false,
+      }
+    }
+
     molecules = new rdkit.MolList()
     molecules.append(selectedMol)
     molecules.append(correctMol)
     mcs = rdkit.get_mcs_as_mol(
       molecules,
       JSON.stringify({
-        Timeout: 2,
+        Timeout: 1,
         MatchChiralTag: false,
         MatchValences: false,
         RingMatchesRingOnly: false,

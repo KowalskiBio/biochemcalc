@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from "react"
 
+import { Button } from "@/components/ui/button"
 import { RichText } from "@/components/ui/rich-text"
 import { StructureView } from "@/components/ui/structure-view"
 import { cs } from "@/i18n/cs"
@@ -16,6 +17,25 @@ import { stripRichMarkup } from "@/lib/rich-text"
 
 const strings = cs.biomolekuly.quiz.autopsy
 const EMPTY_HIGHLIGHT: StructureHighlight = { atoms: new Set<number>(), bonds: new Set<number>() }
+const comparisonCache = new Map<string, Promise<StructureDiff | null>>()
+
+/** One cached comparison per option pair; failed RDKit initialization may retry. */
+function comparisonFor(
+  selectedSmiles: string,
+  correctSmiles: string,
+): Promise<StructureDiff | null> {
+  const key = `${selectedSmiles}\u0000${correctSmiles}`
+  const cached = comparisonCache.get(key)
+  if (cached !== undefined) return cached
+  const comparison = ensureRdkit()
+    .then(() => compareStructures(selectedSmiles, correctSmiles))
+    .catch(() => {
+      comparisonCache.delete(key)
+      return null
+    })
+  comparisonCache.set(key, comparison)
+  return comparison
+}
 
 function named(template: string, selectedName: string, correctName: string): string {
   return template
@@ -76,6 +96,8 @@ interface StructureAutopsyProps {
   correctName: string
   /** Fixed square side for each SMILES depiction; projections use natural size. */
   size?: number
+  /** Result lists: mount the comparison only after the student asks for it. */
+  defer?: boolean
 }
 
 /** Side-by-side wrong-answer review with semantic grey/red differences. */
@@ -85,6 +107,7 @@ export function StructureAutopsy({
   selectedName,
   correctName,
   size = 160,
+  defer = false,
 }: StructureAutopsyProps) {
   const projectionMode =
     selected.projection !== undefined &&
@@ -99,24 +122,27 @@ export function StructureAutopsy({
     [projectionMode, selected.projection, correct.projection],
   )
   const [graphDiff, setGraphDiff] = useState<StructureDiff | null | undefined>(undefined)
+  const [expanded, setExpanded] = useState(false)
 
   useEffect(() => {
-    if (projectionMode) return
+    if (projectionMode || (defer && !expanded)) return
     let cancelled = false
     setGraphDiff(undefined)
-    ensureRdkit()
-      .then(() => {
-        if (!cancelled) {
-          setGraphDiff(compareStructures(selected.smiles ?? "", correct.smiles ?? ""))
-        }
-      })
-      .catch(() => {
-        if (!cancelled) setGraphDiff(null)
-      })
+    comparisonFor(selected.smiles ?? "", correct.smiles ?? "").then((diff) => {
+      if (!cancelled) setGraphDiff(diff)
+    })
     return () => {
       cancelled = true
     }
-  }, [projectionMode, selected.smiles, correct.smiles])
+  }, [projectionMode, defer, expanded, selected.smiles, correct.smiles])
+
+  if (defer && !expanded) {
+    return (
+      <Button variant="outline" className="w-full" onClick={() => setExpanded(true)}>
+        {strings.compareStructures}
+      </Button>
+    )
+  }
 
   const explanation = projectionDiff
     ? projectionAutopsyText(projectionDiff.changes, selectedName, correctName)

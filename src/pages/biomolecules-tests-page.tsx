@@ -1022,6 +1022,7 @@ function BiomoleculeAttemptDetail({
                     selectedName={optionLabel(picked)}
                     correctName={optionLabel(correctOption)}
                     size={140}
+                    defer
                   />
                 </div>
               ) : (

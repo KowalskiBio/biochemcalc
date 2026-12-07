@@ -12,7 +12,7 @@ import type {
   QuizOption,
   QuizQuestion,
 } from "@/lib/molecules/quiz/question-generator"
-import { generateTaggedTestSession, testQuestionPool } from "@/lib/molecules/test"
+import { regradeTestAttempt, testQuestionPool } from "@/lib/molecules/test"
 import { useBiomoleculeDataLoaded, useBiomoleculeDataStore } from "@/stores/biomolecule-data-store"
 
 const testyStrings = cs.biomolekuly.testy
@@ -88,13 +88,12 @@ export function BiomoleculesTestResultPage() {
   const test = view?.test ?? null
   const attempt = view?.attempt ?? null
 
-  // Post-hub review: regenerate the batch from the attempt seed; the picks
-  // the submission stored (detailJson `answers`, matched by uid) mark what
-  // the student chose next to the correct options.
-  let regenerated: QuizQuestion[] | null = null
-  if (loaded && test !== null && review === null && attempt !== null) {
-    regenerated = generateTaggedTestSession(test, attempt.seed, allMolecules)
-  }
+  // Post-hub review uses the same UID + fingerprint verification as teacher
+  // regrading. A changed batch can never inherit an old selection or verdict.
+  const regraded =
+    loaded && test !== null && review === null && attempt !== null
+      ? regradeTestAttempt(test, attempt.seed, attempt.detailJson, allMolecules)
+      : null
 
   if (!loaded || view === null || test === null || attempt === null) {
     return (
@@ -111,27 +110,10 @@ export function BiomoleculesTestResultPage() {
   const correct = attempt.correctCount ?? 0
   const percentage = total === 0 ? 0 : Math.round((correct / total) * 100)
   let byType: Record<string, { correct: number; total: number }> = {}
-  const storedAnswers = new Map<string, { correct: boolean; selectedKey: string | null }>()
   if (attempt.detailJson !== null) {
     try {
-      const parsed = JSON.parse(attempt.detailJson) as {
-        byType?: typeof byType
-        answers?: unknown
-      }
+      const parsed = JSON.parse(attempt.detailJson) as { byType?: typeof byType }
       byType = parsed.byType ?? {}
-      if (Array.isArray(parsed.answers)) {
-        for (const answer of parsed.answers as {
-          uid?: unknown
-          correct?: unknown
-          selectedKey?: unknown
-        }[]) {
-          if (typeof answer?.uid !== "string") continue
-          storedAnswers.set(answer.uid, {
-            correct: answer.correct === true,
-            selectedKey: typeof answer.selectedKey === "string" ? answer.selectedKey : null,
-          })
-        }
-      }
     } catch {
       byType = {}
     }
@@ -150,16 +132,11 @@ export function BiomoleculesTestResultPage() {
           verdict: review.verdicts[index],
           selectedKey: review.selections[index] ?? null,
         }))
-      : regenerated !== null
-        ? regenerated.map((question) => {
-            const stored = question.uid ? storedAnswers.get(question.uid) : undefined
-            return {
-              question,
-              verdict: stored?.correct,
-              selectedKey: stored?.selectedKey ?? null,
-            }
-          })
-        : []
+      : (regraded?.rows.map((row) => ({
+          question: row.question,
+          verdict: row.correct,
+          selectedKey: row.selectedKey,
+        })) ?? [])
 
   const molecules: QuizMolecule[] = testQuestionPool(test, allMolecules)?.molecules ?? []
 
@@ -219,7 +196,7 @@ export function BiomoleculesTestResultPage() {
           </p>
         ) : (
           <>
-            {review === null && storedAnswers.size === 0 && (
+            {review === null && regraded === null && (
               <p className="text-sm text-muted-foreground">{testyStrings.reviewWithoutChoices}</p>
             )}
             <ol className="space-y-4">
@@ -263,6 +240,7 @@ export function BiomoleculesTestResultPage() {
                           selectedName={optionLabel(molecules, selectedOption)}
                           correctName={optionLabel(molecules, correctOption)}
                           size={140}
+                          defer
                         />
                       </div>
                     ) : (

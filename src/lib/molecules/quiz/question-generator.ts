@@ -459,12 +459,13 @@ export function normalizeQuizAnswer(input: string): string {
     .normalize("NFD")
     .replace(/\p{M}/gu, "")
     .toLowerCase()
+    .trim()
     .replace(/α/g, "a")
     .replace(/β/g, "b")
     .replace(/\balpha\b/g, "a")
     .replace(/\bbeta\b/g, "b")
-    .replace(/^alpha(?=d)/, "a")
-    .replace(/^beta(?=d)/, "b")
+    .replace(/^alpha(?=[dl])/, "a")
+    .replace(/^beta(?=[dl])/, "b")
     .replace(/oza\b/g, "osa")
     .replace(/[\s\p{Pd}−]+/gu, "")
 }
@@ -612,7 +613,10 @@ export function generateQuizSession(
 
   const questions: QuizQuestion[] = []
   let typePool: QuizQuestionType[] = []
-  const targetPools = new Map<QuizQuestionType, QuizMolecule[]>()
+  // One queue per distinct eligible set. Types sharing the full molecule pool
+  // therefore share the original single queue and keep legacy seeded batches
+  // byte-identical; only genuinely mixed letter/non-letter pools diverge.
+  const targetPools = new Map<string, QuizMolecule[]>()
   let lastTargetId: string | null = null
 
   const nextType = (): QuizQuestionType => {
@@ -625,20 +629,23 @@ export function generateQuizSession(
   }
 
   const nextTarget = (type: QuizQuestionType): QuizMolecule => {
-    let targetPool = targetPools.get(type) ?? []
+    const eligible = molecules.filter((molecule) => isQuizTargetEligible(type, molecule))
+    const eligibilityKey =
+      eligible.length === molecules.length ? "*" : eligible.map((molecule) => molecule.id).join(" ")
+    let targetPool = targetPools.get(eligibilityKey) ?? []
     if (targetPool.length === 0) {
-      const eligible = molecules.filter((molecule) => isQuizTargetEligible(type, molecule))
       targetPool = shuffle(rng, eligible)
-      // Avoid a back-to-back repeat across the reshuffle boundary.
-      if (lastTargetId !== null && targetPool.length > 1 && targetPool[0].id === lastTargetId) {
-        const j = randomInt(rng, 1, targetPool.length)
-        const first = targetPool[0]
-        targetPool[0] = targetPool[j]
-        targetPool[j] = first
-      }
+    }
+    // Check every draw, not only refills: separate eligibility queues must not
+    // repeat a target when the type sequence returns to a nonempty queue.
+    if (lastTargetId !== null && targetPool.length > 1 && targetPool[0].id === lastTargetId) {
+      const j = randomInt(rng, 1, targetPool.length)
+      const first = targetPool[0]
+      targetPool[0] = targetPool[j]
+      targetPool[j] = first
     }
     const target = targetPool[0]
-    targetPools.set(type, targetPool.slice(1))
+    targetPools.set(eligibilityKey, targetPool.slice(1))
     return target
   }
 

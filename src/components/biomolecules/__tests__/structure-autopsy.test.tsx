@@ -57,6 +57,21 @@ describe("StructureAutopsy", () => {
     expect(html).toContain("text-muted-foreground")
   })
 
+  it("defers result-list comparisons until requested", () => {
+    const html = renderToStaticMarkup(
+      <StructureAutopsy
+        selected={option(GLUCOSE, "glucose", false)}
+        correct={option(GALACTOSE, "galactose", true)}
+        selectedName="β-D-glukóza"
+        correctName="β-D-galaktóza"
+        defer
+      />,
+    )
+    expect(html).toContain("Porovnat struktury")
+    expect(html).not.toContain("<section")
+    expect(html).not.toContain("OH na C4")
+  })
+
   it("explains missing and extra projection groups", () => {
     expect(
       projectionAutopsyText(

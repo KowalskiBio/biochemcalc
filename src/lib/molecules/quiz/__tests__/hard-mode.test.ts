@@ -380,6 +380,9 @@ describe("normalizeQuizAnswer", () => {
     expect(normalizeQuizAnswer("α-D-glukóza")).toBe("adglukosa")
     expect(normalizeQuizAnswer("ALPHA D GLUKOSA")).toBe("adglukosa")
     expect(normalizeQuizAnswer("alphaDglukosa")).toBe("adglukosa")
+    expect(normalizeQuizAnswer(" alphaDglukosa")).toBe("adglukosa")
+    expect(normalizeQuizAnswer(" alphaLglukosa")).toBe("alglukosa")
+    expect(normalizeQuizAnswer(" betaLglukosa")).toBe("blglukosa")
     expect(normalizeQuizAnswer("β-D-glukóza")).toBe("bdglukosa")
     expect(normalizeQuizAnswer("beta-D-glukosa")).toBe("bdglukosa")
     expect(normalizeQuizAnswer("Betain")).toBe("betain")
@@ -437,6 +440,7 @@ describe("isOpenAnswerCorrect", () => {
       "αDglukosa",
       "Α – D – GLUKÓZA",
       "ALPHA D GLUKOSA",
+      " alphaDglukosa",
     ]) {
       expect(isOpenAnswerCorrect(alphaGlucose, answer), answer).toBe(true)
     }

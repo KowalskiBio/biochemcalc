@@ -16,6 +16,7 @@ import type {
 import {
   generateTaggedTestSession,
   questionFingerprints,
+  questionFingerprintsMatch,
   testQuestionPool,
 } from "@/lib/molecules/test"
 import { autoSubmitMarginMs, formatCountdown, remainingTimeMs } from "@/lib/test-clock"
@@ -296,17 +297,14 @@ export function BiomoleculesTestRunPage() {
       })
       return
     }
-    const fingerprints = questionFingerprints(
-      tagged,
-      testQuestionPool(test, allMolecules)?.molecules ?? [],
-    )
+    const pool = testQuestionPool(test, allMolecules)?.molecules ?? []
+    const fingerprints = questionFingerprints(tagged, pool)
     const stored = loadStoredProgress(attempt.attemptId)
     if (stored !== null) {
       const sameMaterial =
         stored.uids.length === tagged.length &&
-        stored.fingerprints.length === fingerprints.length &&
         stored.uids.every((uid, index) => uid === tagged[index]?.uid) &&
-        stored.fingerprints.every((fingerprint, index) => fingerprint === fingerprints[index])
+        questionFingerprintsMatch(stored.fingerprints, tagged, pool)
       if (!sameMaterial) {
         setPrepared({
           questions: tagged,

@@ -835,6 +835,7 @@ export const cs = {
       autopsy: {
         yourAnswer: "Vaše odpověď",
         correctAnswer: "Správná odpověď",
+        compareStructures: "Porovnat struktury",
         legend: "Společné části jsou šedé, rozdíly červené.",
         sideUp: "nahoře",
         sideDown: "dole",

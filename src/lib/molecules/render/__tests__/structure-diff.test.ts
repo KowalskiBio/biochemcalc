@@ -23,6 +23,14 @@ describe("compareStructures", () => {
     const aromatic = compareStructures("c1ccccc1", "C1=CC=CC=C1")
     expect(aromatic?.hasDifference).toBe(false)
     expect(aromatic?.selected.bonds.size).toBe(0)
+
+    const symmetricRing = compareStructures("CC(=O)Nc1ccc(O)cc1", "c1cc(O)ccc1NC(C)=O")
+    expect(symmetricRing?.hasDifference).toBe(false)
+    expect(symmetricRing?.selected.atoms.size).toBe(0)
+
+    const meso = compareStructures("C[C@H](O)[C@@H](C)O", "C[C@@H](O)[C@H](C)O")
+    expect(meso?.hasDifference).toBe(false)
+    expect(meso?.stereochemistry).toBe(false)
   })
 
   it("isolates a glucose/galactose epimer without marking the whole molecule", () => {

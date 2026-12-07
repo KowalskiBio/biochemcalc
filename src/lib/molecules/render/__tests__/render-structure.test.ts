@@ -812,6 +812,25 @@ describe("molecular comparison", () => {
     expect(capColors).toEqual([red, grey].sort())
   })
 
+  it("marks epimer differences in Fischer SVG, not only RDKit paths", () => {
+    const glucose = "C([C@H]([C@H]([C@@H]([C@H](C=O)O)O)O)O)O"
+    const epimer = "C([C@H]([C@@H]([C@@H]([C@H](C=O)O)O)O)O)O"
+    const diff = compareStructures(glucose, epimer)
+    expect(diff?.stereochemistry).toBe(true)
+    if (diff === null) return
+    const { svg, recognized } = render(glucose, { difference: diff.selected })
+    expect(recognized).toBe("fischer")
+    const red = comparisonColor("light", true)
+    const redElements = Array.from(
+      svg.querySelectorAll("[class*='atom-'], [class*='bond-']"),
+    ).filter((element) => {
+      const ink = `${element.getAttribute("fill") ?? ""} ${element.getAttribute("stroke") ?? ""} ${element.getAttribute("style") ?? ""}`
+      return ink.includes(red)
+    })
+    expect(redElements.length).toBeGreaterThan(0)
+    expect(svg.outerHTML).toContain(comparisonColor("light", false))
+  })
+
   it("uses legible comparison colours in dark mode", () => {
     const diff = compareStructures(ALANINE, "N[C@@H](C)C(=O)O")
     expect(diff?.hasDifference).toBe(false)

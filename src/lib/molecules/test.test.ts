@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest"
 import type { Biomolecule } from "@/lib/biomolecules-api"
+import { fnv1a } from "@/lib/fnv1a"
 import {
   type BiomoleculeTest,
   enumerateTestPairs,
@@ -7,6 +8,7 @@ import {
   generateTaggedTestSession,
   generateTestSession,
   questionFingerprints,
+  questionFingerprintsMatch,
   regradeTestAttempt,
   resolveTestScope,
   tagTestQuestions,
@@ -53,6 +55,32 @@ function requirePool(
     throw new Error("expected a non-empty test pool")
   }
   return pool
+}
+
+function legacyFingerprints(
+  questions: Parameters<typeof questionFingerprints>[0],
+  pool: Parameters<typeof questionFingerprints>[1],
+): string[] {
+  const byId = new Map(pool.map((molecule) => [molecule.id, molecule]))
+  return questions.map((question) =>
+    fnv1a(
+      JSON.stringify([
+        question.type,
+        question.prompt.kind,
+        question.prompt.text,
+        question.prompt.smiles ?? "",
+        question.prompt.predicate ?? "",
+        question.options.map((option) => [
+          option.key,
+          option.correct,
+          option.display,
+          option.smiles ?? "",
+          byId.get(option.moleculeId)?.name ?? "",
+          byId.get(option.moleculeId)?.oneLetter ?? "",
+        ]),
+      ]),
+    ),
+  )
 }
 
 function pairIdentity(question: { type: string; targetId: string }): string {
@@ -274,6 +302,68 @@ describe("generateTaggedTestSession", () => {
   })
 })
 
+describe("attempt fingerprints", () => {
+  const test = makeTest({ questionTypes: ["nameToStructure"] })
+  const molecules = TEST_AMINO_ACIDS
+  const questions = tagTestQuestions(generateTestSession(test, 7, molecules) ?? [], 7)
+  const pool = requirePool(test, molecules).molecules
+
+  it("covers every projection and orientation field", () => {
+    const original = questionFingerprints(questions, pool)
+    const mutations = [
+      (candidate: typeof questions) => {
+        candidate[0].prompt.orientationDeg = 90
+      },
+      (candidate: typeof questions) => {
+        candidate[0].prompt.haworth = false
+      },
+      (candidate: typeof questions) => {
+        candidate[0].prompt.fischer = false
+      },
+      (candidate: typeof questions) => {
+        candidate[0].prompt.projection = {
+          type: "haworth",
+          ringSize: 6,
+          substituents: [],
+        }
+      },
+      (candidate: typeof questions) => {
+        candidate[0].options[0].orientationDeg = 90
+      },
+      (candidate: typeof questions) => {
+        candidate[0].options[0].haworth = false
+      },
+      (candidate: typeof questions) => {
+        candidate[0].options[0].fischer = false
+      },
+      (candidate: typeof questions) => {
+        candidate[0].options[0].projection = {
+          type: "haworth",
+          ringSize: 6,
+          substituents: [],
+        }
+      },
+    ]
+    for (const mutate of mutations) {
+      const candidate = structuredClone(questions)
+      mutate(candidate)
+      expect(questionFingerprints(candidate, pool)).not.toEqual(original)
+    }
+  })
+
+  it("accepts legacy hashes without weakening current rendering checks", () => {
+    expect(questionFingerprintsMatch(legacyFingerprints(questions, pool), questions, pool)).toBe(
+      true,
+    )
+    const changed = structuredClone(questions)
+    changed[0].options[0].projection = { type: "haworth", ringSize: 6, substituents: [] }
+    expect(questionFingerprintsMatch(questionFingerprints(changed, pool), changed, pool)).toBe(true)
+    expect(questionFingerprintsMatch(questionFingerprints(changed, pool), questions, pool)).toBe(
+      false,
+    )
+  })
+})
+
 describe("regradeTestAttempt", () => {
   const test = makeTest({ questionTypes: ["structureToName"] })
   const seed = 99
@@ -301,6 +391,16 @@ describe("regradeTestAttempt", () => {
     expect(grade("right")).toMatchObject({ correct: 10, total: 10 })
     expect(grade("wrong")).toMatchObject({ correct: 0, total: 10 })
     expect(grade("none")).toMatchObject({ correct: 0, total: 10 })
+  })
+
+  it("still regrades legacy attempts whose fingerprints predate rendering fields", () => {
+    const full = detail("right")
+    const questions = tagTestQuestions(generateTestSession(test, seed, molecules) ?? [], seed)
+    full.fingerprints = legacyFingerprints(questions, requirePool(test, molecules).molecules)
+    expect(regradeTestAttempt(test, seed, JSON.stringify(full), molecules)).toMatchObject({
+      correct: 10,
+      total: 10,
+    })
   })
 
   it("refuses edited material, truncated answers and malformed detail", () => {

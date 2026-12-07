@@ -126,6 +126,38 @@ describe("generateQuizSession determinism", () => {
     expect(JSON.stringify(first)).toBe(JSON.stringify(second))
   })
 
+  it("preserves the legacy batch when every type has the same eligible pool", () => {
+    const questions = generateQuizSession(AMINO_ACIDS_QUIZ.molecules, aaConfig(ALL_TYPES, 24, 1))
+    expect(questions.map((question) => `${question.type}:${question.targetId}`).join(",")).toBe(
+      [
+        "letterToName:pro",
+        "structureToLetter:lys",
+        "characteristic:glu",
+        "structureToName:ile",
+        "nameToStructure:his",
+        "nameToLetter:leu",
+        "letterToStructure:val",
+        "nameToStructure:asp",
+        "letterToName:ala",
+        "characteristic:cys",
+        "structureToName:tyr",
+        "structureToLetter:asn",
+        "nameToLetter:gln",
+        "letterToStructure:arg",
+        "structureToLetter:ser",
+        "letterToStructure:trp",
+        "letterToName:thr",
+        "characteristic:gly",
+        "nameToStructure:phe",
+        "nameToLetter:met",
+        "structureToName:pro",
+        "nameToStructure:met",
+        "nameToLetter:asp",
+        "letterToName:lys",
+      ].join(","),
+    )
+  })
+
   it("produces different sessions for different seeds", () => {
     const first = generateQuizSession(AMINO_ACIDS_QUIZ.molecules, aaConfig(ALL_TYPES, 24, 1))
     const second = generateQuizSession(AMINO_ACIDS_QUIZ.molecules, aaConfig(ALL_TYPES, 24, 2))
@@ -295,10 +327,17 @@ describe("distractor preference", () => {
 
 describe("target queue", () => {
   it("never repeats the same target twice in a row", () => {
-    const questions = generateQuizSession(AMINO_ACIDS_QUIZ.molecules, aaConfig(ALL_TYPES, 21, 99))
-    expect(questions).toHaveLength(21)
-    for (let i = 1; i < questions.length; i++) {
-      expect(questions[i].targetId).not.toBe(questions[i - 1].targetId)
+    for (const seed of [1, 99, ...Array.from({ length: 24 }, (_, index) => index)]) {
+      const questions = generateQuizSession(
+        AMINO_ACIDS_QUIZ.molecules,
+        aaConfig(ALL_TYPES, 21, seed),
+      )
+      expect(questions).toHaveLength(21)
+      for (let i = 1; i < questions.length; i++) {
+        expect(questions[i].targetId, `seed ${seed}, question ${i}`).not.toBe(
+          questions[i - 1].targetId,
+        )
+      }
     }
   })
 })
