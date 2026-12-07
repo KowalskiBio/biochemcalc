@@ -87,7 +87,10 @@ pub fn client_ip(peer: Option<SocketAddr>, headers: &HeaderMap) -> String {
         return String::new();
     };
     let ip = match peer.ip() {
-        IpAddr::V6(v6) => v6.to_ipv4_mapped().map(IpAddr::V4).unwrap_or(IpAddr::V6(v6)),
+        IpAddr::V6(v6) => v6
+            .to_ipv4_mapped()
+            .map(IpAddr::V4)
+            .unwrap_or(IpAddr::V6(v6)),
         v4 => v4,
     };
     if ip.is_loopback() {
@@ -131,7 +134,10 @@ pub async fn log_activity(
     let started = Instant::now();
     let method = request.method().to_string();
     // nested under /api, so the router has stripped the prefix: put it back
-    let path: String = format!("/api{}", request.uri().path()).chars().take(300).collect();
+    let path: String = format!("/api{}", request.uri().path())
+        .chars()
+        .take(300)
+        .collect();
     let peer = request
         .extensions()
         .get::<ConnectInfo<SocketAddr>>()
@@ -200,7 +206,10 @@ mod tests {
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
-            assert_eq!(std::fs::metadata(&path).unwrap().permissions().mode() & 0o077, 0);
+            assert_eq!(
+                std::fs::metadata(&path).unwrap().permissions().mode() & 0o077,
+                0
+            );
         }
         let big = "x".repeat(1024 * 1024);
         for _ in 0..21 {
