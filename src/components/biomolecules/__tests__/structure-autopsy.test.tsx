@@ -2,11 +2,16 @@ import { renderToStaticMarkup } from "react-dom/server"
 import { describe, expect, it } from "vitest"
 
 import {
+  autopsyPairFor,
   graphAutopsyText,
   projectionAutopsyText,
   StructureAutopsy,
 } from "@/components/biomolecules/structure-autopsy"
-import type { QuizOption } from "@/lib/molecules/quiz/question-generator"
+import type {
+  QuizMolecule,
+  QuizOption,
+  QuizQuestion,
+} from "@/lib/molecules/quiz/question-generator"
 import type { ProjectionSpec } from "@/lib/molecules/render/projection"
 
 const GLUCOSE: ProjectionSpec = {
@@ -36,6 +41,21 @@ function option(projection: ProjectionSpec, moleculeId: string, correct: boolean
     smiles: "CCO",
     projection,
   }
+}
+
+const SERINE: QuizMolecule = {
+  id: "ser",
+  name: "serin",
+  smiles: "C(C(C(=O)O)N)O",
+}
+const GLUTAMINE: QuizMolecule = {
+  id: "gln",
+  name: "glutamin",
+  smiles: "C(CC(=O)N)C(C(=O)O)N",
+}
+
+function nameOption(molecule: QuizMolecule, correct: boolean): QuizOption {
+  return { key: molecule.id, display: "name", moleculeId: molecule.id, correct }
 }
 
 describe("StructureAutopsy", () => {
@@ -70,6 +90,51 @@ describe("StructureAutopsy", () => {
     expect(html).toContain("Porovnat struktury")
     expect(html).not.toContain("<section")
     expect(html).not.toContain("OH na C4")
+  })
+
+  it("compares the named molecules when a structure-recognition answer is a name", () => {
+    const selected = nameOption(GLUTAMINE, false)
+    const correct = nameOption(SERINE, true)
+    const question: QuizQuestion = {
+      type: "structureToName",
+      targetId: SERINE.id,
+      prompt: { kind: "structure", text: "", smiles: SERINE.smiles },
+      options: [selected, correct],
+    }
+    const pair = autopsyPairFor(question, selected, correct, [GLUTAMINE, SERINE])
+    expect(pair?.selected).toMatchObject({
+      display: "structure",
+      moleculeId: GLUTAMINE.id,
+      smiles: GLUTAMINE.smiles,
+    })
+    expect(pair?.correct).toMatchObject({
+      display: "structure",
+      moleculeId: SERINE.id,
+      smiles: SERINE.smiles,
+    })
+    if (pair === null) return
+    const html = renderToStaticMarkup(
+      <StructureAutopsy
+        selected={pair.selected}
+        correct={pair.correct}
+        selectedName={GLUTAMINE.name}
+        correctName={SERINE.name}
+      />,
+    )
+    expect(html).toContain("glutamin")
+    expect(html).toContain("serin")
+  })
+
+  it("does not add structure comparison to unrelated text questions", () => {
+    const selected = nameOption(GLUTAMINE, false)
+    const correct = nameOption(SERINE, true)
+    const question: QuizQuestion = {
+      type: "nameToLetter",
+      targetId: SERINE.id,
+      prompt: { kind: "name", text: SERINE.name },
+      options: [selected, correct],
+    }
+    expect(autopsyPairFor(question, selected, correct, [GLUTAMINE, SERINE])).toBeNull()
   })
 
   it("explains missing and extra projection groups", () => {

@@ -1,7 +1,7 @@
 import { ArrowLeft } from "lucide-react"
 import { Link, useLocation } from "react-router-dom"
 
-import { StructureAutopsy } from "@/components/biomolecules/structure-autopsy"
+import { autopsyPairFor, StructureAutopsy } from "@/components/biomolecules/structure-autopsy"
 import { Button } from "@/components/ui/button"
 import { RichText } from "@/components/ui/rich-text"
 import { StructureView } from "@/components/ui/structure-view"
@@ -205,10 +205,10 @@ export function BiomoleculesTestResultPage() {
                   (option) => option.key === row.selectedKey,
                 )
                 const correctOption = row.question.options.find((option) => option.correct)
-                const showAutopsy =
-                  row.verdict === false &&
-                  selectedOption?.display === "structure" &&
-                  correctOption?.display === "structure"
+                const autopsy =
+                  row.verdict === false
+                    ? autopsyPairFor(row.question, selectedOption, correctOption, molecules)
+                    : null
                 return (
                   <li key={row.question.uid ?? index} className="rounded-[4px] border p-4">
                     <div className="flex items-center justify-between gap-3">
@@ -232,13 +232,13 @@ export function BiomoleculesTestResultPage() {
                     <div className="mt-2">
                       <PromptReview prompt={row.question.prompt} monochrome={test.monochrome} />
                     </div>
-                    {showAutopsy && selectedOption && correctOption ? (
+                    {autopsy ? (
                       <div className="mt-3">
                         <StructureAutopsy
-                          selected={selectedOption}
-                          correct={correctOption}
-                          selectedName={optionLabel(molecules, selectedOption)}
-                          correctName={optionLabel(molecules, correctOption)}
+                          selected={autopsy.selected}
+                          correct={autopsy.correct}
+                          selectedName={optionLabel(molecules, autopsy.selected)}
+                          correctName={optionLabel(molecules, autopsy.correct)}
                           size={140}
                           defer
                         />

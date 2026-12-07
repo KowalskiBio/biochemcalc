@@ -3,7 +3,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { Link, useSearchParams } from "react-router-dom"
 
 import { BiomoleculeReportQuestionDialog } from "@/components/biomolecules/report-question-dialog"
-import { StructureAutopsy } from "@/components/biomolecules/structure-autopsy"
+import { autopsyPairFor, StructureAutopsy } from "@/components/biomolecules/structure-autopsy"
 import { Button } from "@/components/ui/button"
 import { Card, CardContent } from "@/components/ui/card"
 import { Input } from "@/components/ui/input"
@@ -565,11 +565,10 @@ export function BiomoleculesStreakPage({ kind }: { kind: BiomoleculeStreakKind }
   }
   const selectedOption = question.options.find((option) => option.key === selectedKey)
   const correctOption = question.options.find((option) => option.correct)
-  const showAutopsy =
-    failed &&
-    !master &&
-    selectedOption?.display === "structure" &&
-    correctOption?.display === "structure"
+  const autopsy =
+    failed && !master
+      ? autopsyPairFor(question, selectedOption, correctOption, round.config.molecules)
+      : null
 
   // The dialog collects only the message; this callback freezes the snapshot
   // of the question on screen (the streak serves one at a time) and posts it.
@@ -647,12 +646,12 @@ export function BiomoleculesStreakPage({ kind }: { kind: BiomoleculeStreakKind }
             onSubmit={submitOpenAnswer}
           />
         </div>
-      ) : showAutopsy && selectedOption && correctOption ? (
+      ) : autopsy ? (
         <StructureAutopsy
-          selected={selectedOption}
-          correct={correctOption}
-          selectedName={optionLabel(round.config.molecules, selectedOption)}
-          correctName={optionLabel(round.config.molecules, correctOption)}
+          selected={autopsy.selected}
+          correct={autopsy.correct}
+          selectedName={optionLabel(round.config.molecules, autopsy.selected)}
+          correctName={optionLabel(round.config.molecules, autopsy.correct)}
         />
       ) : (
         <div
@@ -688,7 +687,7 @@ export function BiomoleculesStreakPage({ kind }: { kind: BiomoleculeStreakKind }
                 ? streakStrings.failedMessageImmediate
                 : streakStrings.failedMessage}
             </p>
-            {!master && selectedOption && !showAutopsy && (
+            {!master && selectedOption && !autopsy && (
               <p className="text-sm text-muted-foreground">
                 {quizStrings.yourAnswerWas.replace(
                   "{answer}",

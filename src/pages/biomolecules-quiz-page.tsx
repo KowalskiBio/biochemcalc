@@ -3,7 +3,7 @@ import { useEffect, useMemo, useReducer, useRef, useState } from "react"
 import { Link, Navigate, useParams } from "react-router-dom"
 
 import { BiomoleculeReportQuestionDialog } from "@/components/biomolecules/report-question-dialog"
-import { StructureAutopsy } from "@/components/biomolecules/structure-autopsy"
+import { autopsyPairFor, StructureAutopsy } from "@/components/biomolecules/structure-autopsy"
 import { PeptidovkaPractice } from "@/components/peptidovka/peptidovka-practice"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
@@ -569,12 +569,10 @@ function QuestionScreen({
   const selectedOption = question.options.find((o) => o.key === selectedKey)
   const correctOption = question.options.find((option) => option.correct)
   const wasCorrect = answered && selectedOption?.correct === true
-  const showAutopsy =
-    answered &&
-    !wasCorrect &&
-    mode === "easy" &&
-    selectedOption?.display === "structure" &&
-    correctOption?.display === "structure"
+  const autopsy =
+    answered && !wasCorrect && mode === "easy"
+      ? autopsyPairFor(question, selectedOption, correctOption, molecules)
+      : null
 
   return (
     <div className="mx-auto w-full max-w-2xl space-y-6">
@@ -613,12 +611,12 @@ function QuestionScreen({
             onSubmit={onOpenSubmit}
           />
         </div>
-      ) : showAutopsy && selectedOption && correctOption ? (
+      ) : autopsy ? (
         <StructureAutopsy
-          selected={selectedOption}
-          correct={correctOption}
-          selectedName={optionLabel(molecules, selectedOption)}
-          correctName={optionLabel(molecules, correctOption)}
+          selected={autopsy.selected}
+          correct={autopsy.correct}
+          selectedName={optionLabel(molecules, autopsy.selected)}
+          correctName={optionLabel(molecules, autopsy.correct)}
         />
       ) : (
         <div
@@ -653,7 +651,7 @@ function QuestionScreen({
             >
               {wasCorrect ? quizStrings.correct : quizStrings.incorrect}
             </p>
-            {mode === "easy" && !wasCorrect && selectedOption && !showAutopsy && (
+            {mode === "easy" && !wasCorrect && selectedOption && !autopsy && (
               <p className="text-sm text-muted-foreground">
                 {quizStrings.yourAnswerWas.replace(
                   "{answer}",

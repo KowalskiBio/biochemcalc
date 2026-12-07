@@ -4,7 +4,11 @@ import { Button } from "@/components/ui/button"
 import { RichText } from "@/components/ui/rich-text"
 import { StructureView } from "@/components/ui/structure-view"
 import { cs } from "@/i18n/cs"
-import type { QuizOption } from "@/lib/molecules/quiz/question-generator"
+import type {
+  QuizMolecule,
+  QuizOption,
+  QuizQuestion,
+} from "@/lib/molecules/quiz/question-generator"
 import type { ProjectionChange } from "@/lib/molecules/render/projection-diff"
 import { compareProjections } from "@/lib/molecules/render/projection-diff"
 import { ensureRdkit } from "@/lib/molecules/render/rdkit-engine"
@@ -98,6 +102,47 @@ interface StructureAutopsyProps {
   size?: number
   /** Result lists: mount the comparison only after the student asks for it. */
   defer?: boolean
+}
+
+/** Rebuild a text answer as the structure of the molecule it names. */
+function structureOptionForMolecule(
+  option: QuizOption,
+  molecules: readonly QuizMolecule[],
+): QuizOption | null {
+  const molecule = molecules.find((candidate) => candidate.id === option.moleculeId)
+  if (molecule === undefined) return null
+  return {
+    ...option,
+    display: "structure",
+    smiles: molecule.smiles,
+    orientationDeg: 0,
+    projection: molecule.projection,
+    haworth: molecule.haworth,
+    fischer: molecule.fischer,
+  }
+}
+
+/**
+ * Resolve the two structures behind a wrong answer. Structure answers already
+ * carry their depiction; name answers need it looked up from the quiz pool.
+ * Only structure-recognition questions opt into the latter so letter and
+ * characteristic questions keep their existing feedback.
+ */
+export function autopsyPairFor(
+  question: Pick<QuizQuestion, "type">,
+  selected: QuizOption | undefined,
+  correct: QuizOption | undefined,
+  molecules: readonly QuizMolecule[],
+): { selected: QuizOption; correct: QuizOption } | null {
+  if (selected === undefined || correct === undefined) return null
+  if (selected.display === "structure" && correct.display === "structure") {
+    return { selected, correct }
+  }
+  if (question.type !== "structureToName") return null
+  const selectedStructure = structureOptionForMolecule(selected, molecules)
+  const correctStructure = structureOptionForMolecule(correct, molecules)
+  if (selectedStructure === null || correctStructure === null) return null
+  return { selected: selectedStructure, correct: correctStructure }
 }
 
 /** Side-by-side wrong-answer review with semantic grey/red differences. */

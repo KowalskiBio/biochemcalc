@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from "react"
 import { Link, useNavigate } from "react-router-dom"
 
-import { StructureAutopsy } from "@/components/biomolecules/structure-autopsy"
+import { autopsyPairFor, StructureAutopsy } from "@/components/biomolecules/structure-autopsy"
 import { VerifiedScore } from "@/components/biomolecules/verified-score"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
@@ -964,10 +964,14 @@ function BiomoleculeAttemptDetail({
               ? (row.question.options.find((option) => option.key === row.selectedKey) ?? null)
               : null
           const correctOption = row.question.options.find((option) => option.correct) ?? null
-          const showAutopsy =
-            !row.correct &&
-            picked?.display === "structure" &&
-            correctOption?.display === "structure"
+          const autopsy = !row.correct
+            ? autopsyPairFor(
+                row.question,
+                picked ?? undefined,
+                correctOption ?? undefined,
+                molecules,
+              )
+            : null
           return (
             <li key={row.question.uid ?? `q-${index}`} className="rounded-[4px] border p-3">
               <div className="flex items-center justify-between gap-3">
@@ -1014,13 +1018,13 @@ function BiomoleculeAttemptDetail({
                   <RichText text={row.question.prompt.text} />
                 </p>
               )}
-              {showAutopsy && picked && correctOption ? (
+              {autopsy ? (
                 <div className="mt-3">
                   <StructureAutopsy
-                    selected={picked}
-                    correct={correctOption}
-                    selectedName={optionLabel(picked)}
-                    correctName={optionLabel(correctOption)}
+                    selected={autopsy.selected}
+                    correct={autopsy.correct}
+                    selectedName={optionLabel(autopsy.selected)}
+                    correctName={optionLabel(autopsy.correct)}
                     size={140}
                     defer
                   />
