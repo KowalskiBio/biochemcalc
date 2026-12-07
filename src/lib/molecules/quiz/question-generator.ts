@@ -39,6 +39,8 @@ export interface QuizMolecule {
   id: string
   name: string
   smiles: string
+  /** Source category, retained so review UI can apply category-scoped rules. */
+  categorySlug?: string
   /** Required only for the letter-based question types. */
   oneLetter?: string
   /** Additional accepted spellings for open (hard-mode) name answers. */

@@ -81,6 +81,7 @@ function baseQuizMolecule(
     id: molecule.slug,
     name: molecule.name,
     smiles: molecule.smiles,
+    categorySlug: molecule.categorySlug,
     oneLetter: letter,
     aliases,
     classKey,

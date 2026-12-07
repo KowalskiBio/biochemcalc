@@ -3,7 +3,11 @@ import { useEffect, useMemo, useReducer, useRef, useState } from "react"
 import { Link, Navigate, useParams } from "react-router-dom"
 
 import { BiomoleculeReportQuestionDialog } from "@/components/biomolecules/report-question-dialog"
-import { autopsyPairFor, StructureAutopsy } from "@/components/biomolecules/structure-autopsy"
+import {
+  autopsyPairFor,
+  autopsyUsesDifferenceColours,
+  StructureAutopsy,
+} from "@/components/biomolecules/structure-autopsy"
 import { PeptidovkaPractice } from "@/components/peptidovka/peptidovka-practice"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
@@ -539,6 +543,7 @@ interface QuestionScreenProps {
   mode: QuizMode
   answered: boolean
   selectedKey: string | null
+  differenceColours: boolean
   onSelect: (key: string) => void
   onOpenSubmit: (input: string) => void
   onNext: () => void
@@ -555,6 +560,7 @@ function QuestionScreen({
   mode,
   answered,
   selectedKey,
+  differenceColours,
   onSelect,
   onOpenSubmit,
   onNext,
@@ -617,6 +623,7 @@ function QuestionScreen({
           correct={autopsy.correct}
           selectedName={optionLabel(molecules, autopsy.selected)}
           correctName={optionLabel(molecules, autopsy.correct)}
+          differenceColours={differenceColours}
         />
       ) : (
         <div
@@ -1129,6 +1136,11 @@ export function BiomoleculesQuizPage() {
         mode={activeQuiz.mode}
         answered={session.answered}
         selectedKey={session.selectedKey}
+        differenceColours={autopsyUsesDifferenceColours(
+          question,
+          activeQuiz.config.molecules,
+          categories,
+        )}
         onSelect={(key) => dispatch({ type: "select", key })}
         onOpenSubmit={submitOpenAnswer}
         onNext={() => dispatch({ type: "next" })}

@@ -3,7 +3,11 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { Link, useSearchParams } from "react-router-dom"
 
 import { BiomoleculeReportQuestionDialog } from "@/components/biomolecules/report-question-dialog"
-import { autopsyPairFor, StructureAutopsy } from "@/components/biomolecules/structure-autopsy"
+import {
+  autopsyPairFor,
+  autopsyUsesDifferenceColours,
+  StructureAutopsy,
+} from "@/components/biomolecules/structure-autopsy"
 import { Button } from "@/components/ui/button"
 import { Card, CardContent } from "@/components/ui/card"
 import { Input } from "@/components/ui/input"
@@ -652,6 +656,11 @@ export function BiomoleculesStreakPage({ kind }: { kind: BiomoleculeStreakKind }
           correct={autopsy.correct}
           selectedName={optionLabel(round.config.molecules, autopsy.selected)}
           correctName={optionLabel(round.config.molecules, autopsy.correct)}
+          differenceColours={autopsyUsesDifferenceColours(
+            question,
+            round.config.molecules,
+            categories,
+          )}
         />
       ) : (
         <div

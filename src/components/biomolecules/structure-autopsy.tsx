@@ -4,6 +4,7 @@ import { Button } from "@/components/ui/button"
 import { RichText } from "@/components/ui/rich-text"
 import { StructureView } from "@/components/ui/structure-view"
 import { cs } from "@/i18n/cs"
+import type { BiomoleculeCategoryInfo } from "@/lib/biomolecules-api"
 import type {
   QuizMolecule,
   QuizOption,
@@ -22,6 +23,14 @@ import { stripRichMarkup } from "@/lib/rich-text"
 const strings = cs.biomolekuly.quiz.autopsy
 const EMPTY_HIGHLIGHT: StructureHighlight = { atoms: new Set<number>(), bonds: new Set<number>() }
 const comparisonCache = new Map<string, Promise<StructureDiff | null>>()
+
+/** Topics whose structural differences are taught with the grey/red palette. */
+const DIFFERENCE_COLOUR_TOPICS: ReadonlySet<string> = new Set([
+  "aminokyseliny",
+  "nukleove-kyseliny",
+  "sacharidy",
+  "lipidy",
+])
 
 /** One cached comparison per option pair; failed RDKit initialization may retry. */
 function comparisonFor(
@@ -102,6 +111,8 @@ interface StructureAutopsyProps {
   size?: number
   /** Result lists: mount the comparison only after the student asks for it. */
   defer?: boolean
+  /** Grey/red difference colours; false renders both structures in one neutral ink. */
+  differenceColours?: boolean
 }
 
 /** Rebuild a text answer as the structure of the molecule it names. */
@@ -147,6 +158,22 @@ export function autopsyPairFor(
   return { selected: selectedStructure, correct: correctStructure }
 }
 
+/**
+ * Whether this question's category belongs to a topic that uses the grey/red
+ * difference palette. Other categories keep the comparison, but render both
+ * structures in one neutral colour.
+ */
+export function autopsyUsesDifferenceColours(
+  question: Pick<QuizQuestion, "targetId">,
+  molecules: readonly QuizMolecule[],
+  categories: readonly Pick<BiomoleculeCategoryInfo, "slug" | "topicSlug">[],
+): boolean {
+  const categorySlug = molecules.find((molecule) => molecule.id === question.targetId)?.categorySlug
+  if (categorySlug === undefined) return false
+  const topicSlug = categories.find((category) => category.slug === categorySlug)?.topicSlug
+  return topicSlug != null && DIFFERENCE_COLOUR_TOPICS.has(topicSlug)
+}
+
 /** Side-by-side wrong-answer review with semantic grey/red differences. */
 export function StructureAutopsy({
   selected,
@@ -155,6 +182,7 @@ export function StructureAutopsy({
   correctName,
   size = 160,
   defer = false,
+  differenceColours = true,
 }: StructureAutopsyProps) {
   const projectionMode =
     selected.projection !== undefined &&
@@ -207,16 +235,16 @@ export function StructureAutopsy({
             name: selectedName,
             label: strings.yourAnswer,
             border: "border-destructive/50",
-            difference: graphDiff?.selected ?? EMPTY_HIGHLIGHT,
-            projectionDifference: projectionDiff?.selected,
+            difference: differenceColours ? (graphDiff?.selected ?? EMPTY_HIGHLIGHT) : undefined,
+            projectionDifference: differenceColours ? projectionDiff?.selected : undefined,
           },
           {
             option: correct,
             name: correctName,
             label: strings.correctAnswer,
             border: "border-accent/60",
-            difference: graphDiff?.correct ?? EMPTY_HIGHLIGHT,
-            projectionDifference: projectionDiff?.correct,
+            difference: differenceColours ? (graphDiff?.correct ?? EMPTY_HIGHLIGHT) : undefined,
+            projectionDifference: differenceColours ? projectionDiff?.correct : undefined,
           },
         ].map((panel) => (
           <figure
@@ -238,6 +266,7 @@ export function StructureAutopsy({
               fischer={panel.option.fischer ?? true}
               orientationDeg={0}
               size={size}
+              monochrome={!differenceColours}
               difference={projectionMode ? undefined : panel.difference}
               projectionDifference={projectionMode ? panel.projectionDifference : undefined}
               title={`${panel.label}: ${stripRichMarkup(panel.name)}`}
@@ -248,7 +277,7 @@ export function StructureAutopsy({
       </div>
       <div aria-live="polite" className="space-y-1 text-center">
         <p className="text-sm font-medium">{explanation}</p>
-        <p className="text-xs text-muted-foreground">{strings.legend}</p>
+        {differenceColours && <p className="text-xs text-muted-foreground">{strings.legend}</p>}
       </div>
     </section>
   )

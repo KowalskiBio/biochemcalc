@@ -3,6 +3,7 @@ import { describe, expect, it } from "vitest"
 
 import {
   autopsyPairFor,
+  autopsyUsesDifferenceColours,
   graphAutopsyText,
   projectionAutopsyText,
   StructureAutopsy,
@@ -79,6 +80,22 @@ describe("StructureAutopsy", () => {
     expect(html).toContain("Společné části jsou šedé, rozdíly červené.")
     expect(html).toContain("text-destructive")
     expect(html).toContain("text-muted-foreground")
+  })
+
+  it("renders both projections in one neutral colour when difference colours are off", () => {
+    const html = renderToStaticMarkup(
+      <StructureAutopsy
+        selected={option(GLUCOSE, "glucose", false)}
+        correct={option(GALACTOSE, "galactose", true)}
+        selectedName="β-D-glukóza"
+        correctName="β-D-galaktóza"
+        differenceColours={false}
+      />,
+    )
+    expect(html).not.toContain("Společné části jsou šedé, rozdíly červené.")
+    expect(html).not.toContain('class="text-destructive"')
+    expect(html).not.toContain('class="text-muted-foreground"')
+    expect(html).toContain("text-[#16281F]")
   })
 
   it("defers result-list comparisons until requested", () => {
@@ -206,5 +223,56 @@ describe("StructureAutopsy", () => {
   it("uses concise graph-level fallbacks", () => {
     expect(projectionAutopsyText([], "A", "B")).toBe("Struktura se liší → B, ne A")
     expect(graphAutopsyText(null, "A", "B")).toBe("Struktura se liší → B, ne A")
+  })
+})
+
+describe("autopsyUsesDifferenceColours", () => {
+  const question = { targetId: "target" }
+  const target = (categorySlug?: string): QuizMolecule => ({
+    id: "target",
+    name: "Cílová molekula",
+    smiles: "C",
+    categorySlug,
+  })
+
+  it.each([
+    ["aminokyseliny", "aminokyseliny"],
+    ["specialni-aminokyseliny", "aminokyseliny"],
+    ["dusikate-baze", "nukleove-kyseliny"],
+    ["monosacharidy", "sacharidy"],
+    ["mastne-kyseliny", "lipidy"],
+  ])("enables the grey/red palette for %s", (categorySlug, topicSlug) => {
+    expect(
+      autopsyUsesDifferenceColours(
+        question,
+        [target(categorySlug)],
+        [{ slug: categorySlug, topicSlug }],
+      ),
+    ).toBe(true)
+  })
+
+  it.each([
+    ["glykolyza", "metabolismus"],
+    ["vitaminy-a-kofaktory", "metabolismus"],
+    ["bez-tematu", null],
+  ])("uses one neutral colour for %s", (categorySlug, topicSlug) => {
+    expect(
+      autopsyUsesDifferenceColours(
+        question,
+        [target(categorySlug)],
+        [{ slug: categorySlug, topicSlug }],
+      ),
+    ).toBe(false)
+  })
+
+  it("uses one neutral colour when category metadata is missing", () => {
+    expect(autopsyUsesDifferenceColours(question, [target()], [])).toBe(false)
+    expect(
+      autopsyUsesDifferenceColours(
+        question,
+        [target("nezarazene")],
+        [{ slug: "jine", topicSlug: "lipidy" }],
+      ),
+    ).toBe(false)
   })
 })

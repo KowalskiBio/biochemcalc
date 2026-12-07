@@ -1,7 +1,11 @@
 import { ArrowLeft } from "lucide-react"
 import { Link, useLocation } from "react-router-dom"
 
-import { autopsyPairFor, StructureAutopsy } from "@/components/biomolecules/structure-autopsy"
+import {
+  autopsyPairFor,
+  autopsyUsesDifferenceColours,
+  StructureAutopsy,
+} from "@/components/biomolecules/structure-autopsy"
 import { Button } from "@/components/ui/button"
 import { RichText } from "@/components/ui/rich-text"
 import { StructureView } from "@/components/ui/structure-view"
@@ -77,6 +81,7 @@ export function BiomoleculesTestResultPage() {
   const location = useLocation()
   const loaded = useBiomoleculeDataLoaded()
   const allMolecules = useBiomoleculeDataStore((s) => s.molecules)
+  const categories = useBiomoleculeDataStore((s) => s.categories)
 
   const state = location.state as {
     view?: BiomoleculeTestStudentView
@@ -241,6 +246,11 @@ export function BiomoleculesTestResultPage() {
                           correctName={optionLabel(molecules, autopsy.correct)}
                           size={140}
                           defer
+                          differenceColours={autopsyUsesDifferenceColours(
+                            row.question,
+                            molecules,
+                            categories,
+                          )}
                         />
                       </div>
                     ) : (

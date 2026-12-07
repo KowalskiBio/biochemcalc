@@ -1,7 +1,11 @@
 import { useCallback, useEffect, useMemo, useState } from "react"
 import { Link, useNavigate } from "react-router-dom"
 
-import { autopsyPairFor, StructureAutopsy } from "@/components/biomolecules/structure-autopsy"
+import {
+  autopsyPairFor,
+  autopsyUsesDifferenceColours,
+  StructureAutopsy,
+} from "@/components/biomolecules/structure-autopsy"
 import { VerifiedScore } from "@/components/biomolecules/verified-score"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
@@ -935,6 +939,7 @@ function BiomoleculeAttemptDetail({
   attempt: AttemptSummaryLike
   allMolecules: Biomolecule[]
 }) {
+  const categories = useBiomoleculeDataStore((s) => s.categories)
   const molecules = useMemo(
     () => testQuestionPool(test, allMolecules)?.molecules ?? [],
     [test, allMolecules],
@@ -1027,6 +1032,11 @@ function BiomoleculeAttemptDetail({
                     correctName={optionLabel(autopsy.correct)}
                     size={140}
                     defer
+                    differenceColours={autopsyUsesDifferenceColours(
+                      row.question,
+                      molecules,
+                      categories,
+                    )}
                   />
                 </div>
               ) : (
