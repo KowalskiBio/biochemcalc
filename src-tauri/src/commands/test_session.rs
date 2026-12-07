@@ -101,6 +101,48 @@ fn dedupe_templates(
         .collect()
 }
 
+/// Validate the assembled selection before any session or attempt row is
+/// written. A topic can be listed while every band is full and then be
+/// depleted before the start request arrives, so the pool sizes alone are
+/// not enough: the selection itself must be non-empty and hold exactly
+/// `per_band` questions in every band. `pool_sizes` only lets the error
+/// message report how many questions the topic actually has.
+fn validate_selection(
+    selected: &[(u8, Uuid, crate::models::TemplateMode)],
+    per_band: usize,
+    pool_sizes: &HashMap<u8, usize>,
+) -> Result<(), DbError> {
+    if selected.is_empty() {
+        return Err(DbError::Validation(
+            "Nepodařilo se sestavit test: nebyly vybrány žádné otázky".into(),
+        ));
+    }
+
+    let mut selected_per_band: HashMap<u8, usize> = HashMap::new();
+    for (band, _, _) in selected {
+        *selected_per_band.entry(*band).or_insert(0) += 1;
+    }
+
+    for band in TEST_POINT_VALUE_BANDS {
+        let count = selected_per_band.get(&band).copied().unwrap_or(0);
+        if count == per_band {
+            continue;
+        }
+        let available = pool_sizes.get(&band).copied().unwrap_or(0);
+        return Err(DbError::Validation(if available < per_band {
+            format!(
+                "Test potřebuje alespoň {per_band} otázky za {band} bodů, téma jich má jen {available}"
+            )
+        } else {
+            format!(
+                "Nepodařilo se sestavit úplný test: v pásmu {band} bodů je vybráno {count} otázek místo {per_band}."
+            )
+        }));
+    }
+
+    Ok(())
+}
+
 /// Sample `payload.kind.questions_per_band()` templates at each of
 /// `TEST_POINT_VALUE_BANDS` from the topic's whole pool (every set at that
 /// point value, open or closed), then shuffle the combined 15 (úvodní) or
@@ -115,6 +157,12 @@ fn dedupe_templates(
 /// with an explicit error: `do_list_test_topics` only offers topics whose
 /// bands are all full for that kind, so a student reaching this means the
 /// teacher emptied a band in the meantime.
+///
+/// The assembled selection is validated before the transaction opens: it
+/// must be non-empty and hold exactly `questions_per_band()` entries for
+/// every band. A topic can be listed while full and depleted before the
+/// start request arrives; that must be a validation error, never a short
+/// test.
 ///
 /// The session row, every question attempt, and the clock all land inside
 /// one transaction: a failure midway rolls the whole session back instead
@@ -142,6 +190,7 @@ pub fn do_start_test(
     let mut rng = StdRng::seed_from_u64(entropy_seed());
     let mut selected: Vec<(u8, Uuid, crate::models::TemplateMode)> = Vec::new();
     let mut spares: HashMap<u8, Vec<(Uuid, crate::models::TemplateMode)>> = HashMap::new();
+    let mut pool_sizes: HashMap<u8, usize> = HashMap::new();
     for band in TEST_POINT_VALUE_BANDS {
         let pool = dedupe_templates(PracticeRepo::list_template_ids(
             conn,
@@ -149,26 +198,26 @@ pub fn do_start_test(
             band,
             None,
         )?);
-        if pool.len() < per_band {
-            return Err(DbError::Validation(format!(
-                "Test potřebuje alespoň {per_band} otázky za {} bodů, téma jich má jen {}",
-                band,
-                pool.len()
-            )));
-        }
+        pool_sizes.insert(band, pool.len());
         let mut band_pool = pool;
         band_pool.shuffle(&mut rng);
         let mut band_pool = band_pool.into_iter();
-        for _ in 0..per_band {
-            if let Some((template_id, mode)) = band_pool.next() {
-                selected.push((band, template_id, mode));
-            }
-        }
+        selected.extend(
+            band_pool
+                .by_ref()
+                .take(per_band)
+                .map(|(template_id, mode)| (band, template_id, mode)),
+        );
         // The rest of the band is a fallback pool: a template that cannot
         // generate must not silently shrink the test.
         spares.insert(band, band_pool.collect());
     }
     selected.shuffle(&mut rng);
+
+    // The listing that offered this topic may be stale by now. Validate the
+    // selection itself, before opening the transaction, so a depleted band
+    // can never commit an empty or short test.
+    validate_selection(&selected, per_band, &pool_sizes)?;
 
     let tx = conn.unchecked_transaction()?;
     let session = TestSessionRecord {
@@ -289,7 +338,7 @@ pub fn do_finish_test(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::commands::practice::{do_submit_answer, SubmitAnswerPayload};
+    use crate::commands::practice::{do_list_test_topics, do_submit_answer, SubmitAnswerPayload};
     use crate::db::repos::{CategoryRepo, SetRepo, TemplateRepo, TopicRepo, UserRecord, UserRepo};
     use crate::models::{
         ConstraintType, ResultConstraint, Role, Set, Template, TemplateMode, TemplateVariable,
@@ -319,6 +368,21 @@ mod tests {
         };
         UserRepo::insert(conn, &user).expect("insert user");
         user.id
+    }
+
+    /// A refused start must be invisible in storage: no session row and no
+    /// attempt rows, not even ones a later rollback would have orphaned.
+    fn assert_no_session_or_attempt_rows(conn: &Connection) {
+        let sessions: i64 = conn
+            .query_row("SELECT COUNT(*) FROM test_sessions", [], |row| row.get(0))
+            .expect("count sessions");
+        let attempts: i64 = conn
+            .query_row("SELECT COUNT(*) FROM practice_attempts", [], |row| {
+                row.get(0)
+            })
+            .expect("count attempts");
+        assert_eq!(sessions, 0, "the failed start left a session behind");
+        assert_eq!(attempts, 0, "the failed start left attempts behind");
     }
 
     /// Seed `count` distinct "double X" questions at one point value,
@@ -929,6 +993,124 @@ mod tests {
             matches!(result, Err(DbError::Validation(_))),
             "a band with only 3 questions cannot fill a 4-question slot"
         );
+        assert_no_session_or_attempt_rows(&conn);
+    }
+
+    /// A topic can have its categories and sets but no questions at all. The
+    /// start must be refused as an empty selection, before the transaction,
+    /// so neither a session nor any attempt rows are left behind.
+    #[test]
+    fn start_test_with_an_empty_selection_leaves_no_rows() {
+        let conn = setup_conn();
+        let topic_id = seed_test_topic(&conn, "Prázdný test", &[(2, 0), (3, 0), (4, 0)]);
+        let student = insert_student(&conn, "student");
+
+        let result = do_start_test(
+            &conn,
+            &student,
+            &StartTestPayload {
+                topic_id,
+                kind: TestKind::Prubezny,
+                time_limit_seconds: None,
+            },
+        );
+
+        assert!(
+            matches!(result, Err(DbError::Validation(_))),
+            "an empty selection must be refused"
+        );
+        assert_no_session_or_attempt_rows(&conn);
+    }
+
+    /// `do_list_test_topics` can offer a topic a moment before the teacher
+    /// removes questions from one of its bands. The start must revalidate
+    /// the actual selection and refuse the short test without leaving a
+    /// session or attempts behind.
+    #[test]
+    fn start_test_with_a_band_depleted_after_listing_leaves_no_rows() {
+        for (kind, per_band) in [(TestKind::Prubezny, 4usize), (TestKind::Uvodni, 5)] {
+            for depleted_band in TEST_POINT_VALUE_BANDS {
+                let conn = setup_conn();
+                let topic_id = seed_test_topic(
+                    &conn,
+                    "Mizící otázky",
+                    &[(2, per_band), (3, per_band), (4, per_band)],
+                );
+                let student = insert_student(&conn, "student");
+
+                let listed = do_list_test_topics(&conn, kind).expect("list test topics");
+                assert!(
+                    listed.iter().any(|topic| topic.id == topic_id),
+                    "{kind:?} must list the topic while every band is full"
+                );
+
+                // Remove all but one question from the chosen band, as if
+                // the teacher emptied it after the listing was rendered.
+                let removed: Vec<Uuid> =
+                    PracticeRepo::list_template_ids(&conn, &topic_id, depleted_band, None)
+                        .expect("band templates")
+                        .into_iter()
+                        .map(|(id, _)| id)
+                        .take(per_band - 1)
+                        .collect();
+                for template_id in removed {
+                    conn.execute(
+                        "DELETE FROM set_templates WHERE template_id = ?1",
+                        rusqlite::params![template_id],
+                    )
+                    .expect("unlink template");
+                }
+
+                let result = do_start_test(
+                    &conn,
+                    &student,
+                    &StartTestPayload {
+                        topic_id,
+                        kind,
+                        time_limit_seconds: None,
+                    },
+                );
+
+                assert!(
+                    matches!(result, Err(DbError::Validation(_))),
+                    "{kind:?}: depleted band {depleted_band} must refuse the start"
+                );
+                assert_no_session_or_attempt_rows(&conn);
+            }
+        }
+    }
+
+    /// The selection check is independent of the pool check: even a full
+    /// pool must not let a short selection through.
+    #[test]
+    fn validate_selection_rejects_empty_and_short_selections() {
+        let per_band = TestKind::Prubezny.questions_per_band();
+        let pool_sizes: std::collections::HashMap<u8, usize> = TEST_POINT_VALUE_BANDS
+            .iter()
+            .map(|band| (*band, per_band))
+            .collect();
+        let mut selected = Vec::new();
+        for band in TEST_POINT_VALUE_BANDS {
+            for _ in 0..per_band {
+                selected.push((band, Uuid::new_v4(), TemplateMode::Closed));
+            }
+        }
+        assert!(validate_selection(&selected, per_band, &pool_sizes).is_ok());
+
+        let short = selected
+            .iter()
+            .position(|(band, _, _)| *band == 4)
+            .expect("a 4-point pick");
+        selected.remove(short);
+        assert!(matches!(
+            validate_selection(&selected, per_band, &pool_sizes),
+            Err(DbError::Validation(_))
+        ));
+
+        assert!(matches!(
+            validate_selection(&[], per_band, &pool_sizes),
+            Err(DbError::Validation(_))
+        ));
     }
 
     /// A template linked into both a closed and an open set is one question:

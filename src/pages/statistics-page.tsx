@@ -1,8 +1,9 @@
 import { BarChart3, Download, RefreshCw } from "lucide-react"
-import { type ReactNode, useCallback, useEffect, useMemo, useState } from "react"
+import { useCallback, useEffect, useMemo, useState } from "react"
 
+import { StatTable } from "@/components/statistics/stat-table"
 import { Button } from "@/components/ui/button"
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card"
+import { Card, CardContent } from "@/components/ui/card"
 import { Label } from "@/components/ui/label"
 import {
   Select,
@@ -12,14 +13,6 @@ import {
   SelectValue,
 } from "@/components/ui/select"
 import { Skeleton } from "@/components/ui/skeleton"
-import {
-  Table,
-  TableBody,
-  TableCell,
-  TableHead,
-  TableHeader,
-  TableRow,
-} from "@/components/ui/table"
 import { cs } from "@/i18n/cs"
 import { downloadCsvFile, percent } from "@/lib/analytics/biomolecule-analytics"
 import { constantsApi, topicsApi } from "@/lib/api"
@@ -54,62 +47,6 @@ export function StatisticsQuestionText({
     <div className="[&_p]:!my-0">
       <QuestionTextRenderer text={text} variables={[]} constants={constants} />
     </div>
-  )
-}
-
-function StatTable({
-  title,
-  description,
-  rows,
-  labelColumn,
-  emptyText,
-  renderLabel,
-}: {
-  title: string
-  description: string
-  rows: AttemptStatRow[]
-  labelColumn: string
-  emptyText: string
-  /** Rich rendering for label columns that contain authored markup. */
-  renderLabel?: (label: string) => ReactNode
-}) {
-  return (
-    <Card>
-      <CardHeader>
-        <CardTitle className="text-base">{title}</CardTitle>
-        <CardDescription>{description}</CardDescription>
-      </CardHeader>
-      <CardContent>
-        {rows.length === 0 ? (
-          <p className="text-sm text-muted-foreground">{emptyText}</p>
-        ) : (
-          <Table>
-            <TableHeader>
-              <TableRow>
-                <TableHead>{labelColumn}</TableHead>
-                <TableHead className="text-right">{strings.columnAnswered}</TableHead>
-                <TableHead className="text-right">{strings.columnCorrect}</TableHead>
-                <TableHead className="text-right">{strings.columnRate}</TableHead>
-              </TableRow>
-            </TableHeader>
-            <TableBody>
-              {rows.map((row) => (
-                <TableRow key={row.key}>
-                  <TableCell className="max-w-[28rem]">
-                    {renderLabel ? renderLabel(row.label) : row.label}
-                  </TableCell>
-                  <TableCell className="text-right tabular-nums">{row.answered}</TableCell>
-                  <TableCell className="text-right tabular-nums">{row.correct}</TableCell>
-                  <TableCell className="text-right tabular-nums">
-                    {percent(row.correct, row.answered)}
-                  </TableCell>
-                </TableRow>
-              ))}
-            </TableBody>
-          </Table>
-        )}
-      </CardContent>
-    </Card>
   )
 }
 
@@ -175,7 +112,10 @@ export function StatisticsPage() {
   const byTemplate = useMemo(
     () =>
       [...(stats?.byTemplate ?? [])]
-        .map((row) => ({ ...row, plainLabel: stripRichMarkup(row.label) }))
+        .map((row) => {
+          const plainLabel = stripRichMarkup(row.label)
+          return { ...row, plainLabel, searchText: plainLabel }
+        })
         .sort(
           (a, b) =>
             rate(a) - rate(b) ||
@@ -324,6 +264,7 @@ export function StatisticsPage() {
               rows={byTopic}
               labelColumn={strings.columnTopic}
               emptyText={strings.noData}
+              searchPlaceholder={strings.searchTopics}
             />
             <StatTable
               title={strings.byUserTitle}
@@ -331,6 +272,7 @@ export function StatisticsPage() {
               rows={byUser}
               labelColumn={strings.columnStudent}
               emptyText={strings.noData}
+              searchPlaceholder={strings.searchStudents}
             />
           </div>
           <StatTable
@@ -340,6 +282,7 @@ export function StatisticsPage() {
             labelColumn={strings.columnQuestion}
             emptyText={strings.noData}
             renderLabel={(label) => <StatisticsQuestionText text={label} constants={constants} />}
+            searchPlaceholder={strings.searchQuestions}
           />
         </>
       )}

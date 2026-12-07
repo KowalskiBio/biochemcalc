@@ -1985,6 +1985,31 @@ export const cs = {
     columnAnswered: "Odpovědí",
     columnCorrect: "Správně",
     columnRate: "Úspěšnost",
+    searchTable: "Hledat v tabulce…",
+    searchTopics: "Hledat téma…",
+    searchQuestions: "Hledat otázku…",
+    searchStudents: "Hledat studenta…",
+    searchTests: "Hledat test…",
+    noSearchResults: "Hledání nic nenašlo.",
+  },
+
+  // Teacher statistics across every test in the Biomolekuly section
+  biomoleculeStatistics: {
+    title: "Statistika biomolekul",
+    description:
+      "Přehled úspěšnosti studentů v testech biomolekul a Peptidovce podle testů, otázek a studentů.",
+    filename: "biomolekuly",
+    filterKind: "Typ testů",
+    kindBiomolecules: "Biomolekuly",
+    kindPeptidovka: "Peptidovka",
+    submittedLabel: "Odevzdané pokusy",
+    byTestTitle: "Podle testů",
+    byTestDescription: "Testy řazené od nejslabší úspěšnosti.",
+    byTypeDescription: "Typy otázek řazené od nejslabší úspěšnosti.",
+    byMoleculeDescription: "Molekuly řazené od nejslabší úspěšnosti.",
+    confusionsDescription: "Nejčastější záměny napříč odevzdanými testy.",
+    columnTest: "Test",
+    noData: "Pro zvolené období zatím nejsou žádné odevzdané testy.",
   },
 
   // Home page

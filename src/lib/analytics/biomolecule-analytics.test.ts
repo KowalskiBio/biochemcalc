@@ -7,7 +7,7 @@ vi.mock("@/lib/molecules/test", () => ({
   regradeTestAttempt: (...args: unknown[]) => regradeTestAttempt(...args),
 }))
 
-const { aggregateBiomoleculeAttempts, percent, toCsv } = await import(
+const { aggregateBiomoleculeAttempts, aggregateBiomoleculeTests, percent, toCsv } = await import(
   "@/lib/analytics/biomolecule-analytics"
 )
 
@@ -135,6 +135,61 @@ describe("aggregateBiomoleculeAttempts", () => {
       molecules,
     )
     expect(result.students.map((student) => student.username)).toEqual(["adam", "jana"])
+  })
+})
+
+describe("aggregateBiomoleculeTests", () => {
+  it("merges verified attempts from every test and keeps per-test totals", () => {
+    const verified = {
+      correct: 1,
+      total: 2,
+      rows: [
+        { question: question("nameToLetter", "ala"), selectedKey: "A", correct: true },
+        { question: question("nameToLetter", "gly"), selectedKey: "A", correct: false },
+      ],
+    }
+    regradeTestAttempt.mockImplementation((_test, _seed, detail) =>
+      detail === "changed" ? null : verified,
+    )
+    const first = {
+      id: "t1",
+      title: "První test",
+      categorySlugs: ["aminokyseliny"],
+      moleculeIds: ["ala", "gly"],
+      questionTypes: ["nameToLetter"],
+      questionCount: 2,
+    }
+    const second = { ...first, id: "t2", title: "Druhý test" }
+    const badAttempt = { ...attempt("u2", "petr", "2026-01-02T00:00:00Z"), detailJson: "changed" }
+
+    const result = aggregateBiomoleculeTests(
+      [
+        {
+          test: first,
+          attempts: [attempt("u1", "jana", "2026-01-01T00:00:00Z"), attempt("u3", "draft", null)],
+        },
+        {
+          test: second,
+          attempts: [attempt("u1", "jana", "2026-01-02T00:00:00Z"), badAttempt],
+        },
+      ],
+      molecules,
+    )
+
+    expect(result).toMatchObject({ attempts: 4, submitted: 3, verifiable: 2, correct: 2, total: 4 })
+    expect(result.byTest).toEqual([
+      expect.objectContaining({ testId: "t2", submitted: 2, verifiable: 1, correct: 1, total: 2 }),
+      expect.objectContaining({ testId: "t1", submitted: 1, verifiable: 1, correct: 1, total: 2 }),
+    ])
+    expect(result.byType).toEqual([{ type: "nameToLetter", correct: 2, total: 4 }])
+    expect(result.byMolecule).toEqual([
+      { moleculeId: "gly", name: "Glycin", correct: 0, total: 2 },
+      { moleculeId: "ala", name: "Alanin", correct: 2, total: 2 },
+    ])
+    expect(result.confusions).toEqual([
+      expect.objectContaining({ selectedKey: "A", correctKey: "A", count: 2 }),
+    ])
+    expect(result.students).toEqual([{ userId: "u1", username: "jana", correct: 2, total: 4 }])
   })
 })
 

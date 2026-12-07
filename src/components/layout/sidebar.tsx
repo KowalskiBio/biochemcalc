@@ -144,6 +144,11 @@ const biomoleculesNavItems: NavItem[] = [
     label: cs.navigation.history,
   },
   {
+    path: "/biomolekuly/statistiky",
+    icon: <BarChart3 className="size-[18px]" strokeWidth={1.75} />,
+    label: cs.navigation.statistics,
+  },
+  {
     path: "/leaderboard",
     icon: <Trophy className="size-[18px]" strokeWidth={1.75} />,
     label: cs.navigation.leaderboard,
@@ -155,13 +160,14 @@ const navBySection: Record<Section, { main: NavItem[]; bottom: NavItem[] }> = {
   biomolecules: { main: biomoleculesNavItems, bottom: [settingsNavItem] },
 }
 
-/** Biomolekuly owns its category pages; Projekce, Peptidovka, Testy, Hlášení and Historie have sibling nav items. */
+/** Biomolekuly owns its category pages; Projekce, Peptidovka, Testy, Hlášení, Historie and Statistika have sibling nav items. */
 const BIOMOLECULES_SIBLING_PATHS = [
   "/biomolekuly/projekce",
   "/biomolekuly/peptidovka",
   "/biomolekuly/testy",
   "/biomolekuly/hlaseni",
   "/biomolekuly/historie",
+  "/biomolekuly/statistiky",
 ]
 
 function isNavItemActive(itemPath: string, pathname: string): boolean {

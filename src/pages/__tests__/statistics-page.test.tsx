@@ -1,7 +1,24 @@
 import { renderToStaticMarkup } from "react-dom/server"
 import { describe, expect, it } from "vitest"
 
+import { inStatisticsRange } from "@/pages/biomolecules-statistics-page"
 import { StatisticsQuestionText } from "@/pages/statistics-page"
+
+describe("inStatisticsRange", () => {
+  const now = Date.parse("2026-12-07T12:00:00Z")
+
+  it("includes submissions inside the selected period and excludes older ones", () => {
+    expect(inStatisticsRange("2026-12-01T12:00:00Z", "30", now)).toBe(true)
+    expect(inStatisticsRange("2026-10-01T12:00:00Z", "30", now)).toBe(false)
+  })
+
+  it("keeps drafts only in the all-time view", () => {
+    expect(inStatisticsRange(null, "all", now)).toBe(true)
+    expect(inStatisticsRange(null, "90", now)).toBe(false)
+    expect(inStatisticsRange("not-a-date", "90", now)).toBe(false)
+    expect(inStatisticsRange("not-a-date", "all", now)).toBe(false)
+  })
+})
 
 describe("StatisticsQuestionText", () => {
   it("renders authored chemical notation instead of raw underscores", () => {

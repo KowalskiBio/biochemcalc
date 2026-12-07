@@ -21,6 +21,19 @@ export interface StoredTestRun {
   clockOffsetMs?: number
   results?: TestResults
   review?: TestReviewItem[]
+  /**
+   * The first answer sent for each attempt. Usually this is also the answer
+   * in `answers`; it matters when a response is lost, the student edits the
+   * question, and a retry then reports that the server already graded the
+   * original submission. The review must show that original answer.
+   */
+  submittedAnswers?: Record<string, TestAnswer>
+  /**
+   * Attempts the server has already graded, even when the verdict itself was
+   * lost. They stay locked across reloads; the review may only know that the
+   * original answer counted, not whether it was correct.
+   */
+  gradedAttemptIds?: string[]
   /** Submissions that failed and need an explicit retry or waiver. */
   failedAttemptIds?: string[]
   /** Why each submission failed, so a reload can still explain the retry. */

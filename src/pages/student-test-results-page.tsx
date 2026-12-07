@@ -40,14 +40,19 @@ export function StudentTestResultsPage() {
   const navigate = useNavigate()
   const location = useLocation()
   const userId = useAuthStore((state) => state.user?.id)
+  const authStatus = useAuthStore((state) => state.status)
   const state = location.state as ResultsRouteState | null
 
   const [stored, setStored] = useState<ReturnType<typeof loadTestRun>>(null)
   const [recoveryChecked, setRecoveryChecked] = useState(false)
   useEffect(() => {
+    // Auth resolves asynchronously after a reload. Until it does, `userId` is
+    // undefined and reading the per-account draft would falsely report that
+    // there is nothing to recover.
+    if (authStatus === "unknown") return
     setStored(loadTestRun(userId))
     setRecoveryChecked(true)
-  }, [userId])
+  }, [userId, authStatus])
 
   const results = state?.results ?? stored?.results
   const review = state?.review ?? stored?.review

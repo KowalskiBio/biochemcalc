@@ -34,6 +34,8 @@ const run = (id: string): StoredTestRun => ({
   input: { topicId: "t1", kind: "prubezny", timeLimitSeconds: 1200 },
   answers: { a: { answers: ["1,5"] } },
   clockOffsetMs: 1234,
+  submittedAnswers: { a: { answers: ["1,5"] } },
+  gradedAttemptIds: ["a"],
   failedAttemptIds: ["a"],
   failures: [{ attemptId: "a", message: "Síť nedostupná" }],
 })

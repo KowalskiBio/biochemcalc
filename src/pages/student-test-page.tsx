@@ -203,7 +203,9 @@ export function StudentTestPage() {
   const [recovered, setRecovered] = useState<StoredTestRun | null>(null)
   const [recoveryChecked, setRecoveryChecked] = useState(false)
   const [answersByAttempt, setAnswersByAttempt] = useState<Record<string, TestAnswer>>({})
+  const [submittedAnswers, setSubmittedAnswers] = useState<Record<string, TestAnswer>>({})
   const [gradedResults, setGradedResults] = useState<Record<string, PracticeAnswerResult>>({})
+  const [gradedAttemptIds, setGradedAttemptIds] = useState<string[]>([])
   const [failedAttemptIds, setFailedAttemptIds] = useState<string[]>([])
   const [failures, setFailures] = useState<SubmissionFailure[]>([])
   const [isSubmitting, setIsSubmitting] = useState(false)
@@ -261,18 +263,26 @@ export function StudentTestPage() {
     const stored = storedForSession
     if (stored) {
       setAnswersByAttempt(answersForRun(stored, session.sessionId))
+      setSubmittedAnswers(stored.submittedAnswers ?? {})
       setFailedAttemptIds(stored.failedAttemptIds ?? [])
       setFailures(stored.failures ?? [])
       const restored: Record<string, PracticeAnswerResult> = {}
+      const restoredGradedIds = new Set(stored.gradedAttemptIds ?? [])
       for (const item of stored.review ?? []) {
-        if (item.result) restored[item.question.attemptId] = item.result
+        if (item.result) {
+          restored[item.question.attemptId] = item.result
+          restoredGradedIds.add(item.question.attemptId)
+        }
       }
       setGradedResults(restored)
+      setGradedAttemptIds([...restoredGradedIds])
     } else {
       setAnswersByAttempt({})
+      setSubmittedAnswers({})
       setFailedAttemptIds([])
       setFailures([])
       setGradedResults({})
+      setGradedAttemptIds([])
     }
 
     let offset = stored?.clockOffsetMs
@@ -322,6 +332,8 @@ export function StudentTestPage() {
       clockOffsetMs: clockOffset,
       results: sameSession?.results,
       review,
+      submittedAnswers,
+      gradedAttemptIds,
       failedAttemptIds,
       failures,
     }
@@ -331,7 +343,9 @@ export function StudentTestPage() {
     session,
     startInput,
     answersByAttempt,
+    submittedAnswers,
     gradedResults,
+    gradedAttemptIds,
     clockOffset,
     failedAttemptIds,
     failures,
@@ -395,6 +409,17 @@ export function StudentTestPage() {
       submittingRef.current = true
       setIsSubmitting(true)
       const terminal = { waived: false }
+      // Attempts already accepted by the server (including ones whose verdict
+      // response was lost) must never be submitted or edited again.
+      const lockedAttemptIds = new Set(gradedAttemptIds)
+      const alreadyGradedAttemptIds = new Set<string>()
+      const firstSubmittedAnswers = { ...submittedAnswers }
+      let firstSubmissionSnapshotChanged = false
+      const noteFirstSubmission = (attemptId: string, answer: TestAnswer) => {
+        if (firstSubmittedAnswers[attemptId] !== undefined) return
+        firstSubmittedAnswers[attemptId] = answer
+        firstSubmissionSnapshotChanged = true
+      }
       try {
         // Grade every answered question, keeping each verdict so the results
         // page can show what was right/wrong per question. A skipped question
@@ -406,87 +431,139 @@ export function StudentTestPage() {
         }
         const rejected: SubmissionFailure[] = []
 
-        const outcomes = await Promise.allSettled(
-          session.questions.map(
-            async (
-              question,
-            ): Promise<{
-              attemptId: string
-              result: PracticeAnswerResult | null
-            } | null> => {
-              if (resultsByAttempt.has(question.attemptId)) return null
-              const answer = answersByAttempt[question.attemptId]
-              if (!answer) return null
+        const pending = session.questions.map(
+          async (
+            question,
+          ): Promise<{
+            attemptId: string
+            result: PracticeAnswerResult | null
+          } | null> => {
+            if (
+              resultsByAttempt.has(question.attemptId) ||
+              lockedAttemptIds.has(question.attemptId)
+            ) {
+              return null
+            }
+            const answer = answersByAttempt[question.attemptId]
+            if (!answer) return null
 
-              const classifyFailure = (error: unknown): null => {
-                const message = extractErrorMessage(error, cs.test.finishError)
-                if (message.includes(ALREADY_GRADED)) {
-                  // The first response was lost, so the retry hits a row the
-                  // server already graded. The answer counts; only its
-                  // verdict is unavailable for the review. Both modes use
-                  // this same server error.
-                  return null
-                }
-                if (isTerminalSubmissionRefusal(message)) {
-                  // The server's clock is final. Keep the answers it did
-                  // accept and finish anyway instead of dead-ending on a
-                  // rejection that can never succeed.
-                  terminal.waived = true
-                  return null
-                }
-                rejected.push({ attemptId: question.attemptId, message })
+            const classifyFailure = (error: unknown): null => {
+              const message = extractErrorMessage(error, cs.test.finishError)
+              if (message.includes(ALREADY_GRADED)) {
+                // The first response was lost, so the retry hits a row the
+                // server already graded. The answer counts; only its
+                // verdict is unavailable for the review. Both modes use
+                // this same server error. Remember the lock so a reload
+                // cannot make the answer editable again.
+                lockedAttemptIds.add(question.attemptId)
+                alreadyGradedAttemptIds.add(question.attemptId)
                 return null
               }
-
-              if (question.mode === "closed") {
-                if (answer.selectedOption == null) return null
-                try {
-                  const result = await studentApi.submitAnswer({
-                    attemptId: question.attemptId,
-                    selectedOption: answer.selectedOption,
-                  })
-                  return { attemptId: question.attemptId, result }
-                } catch (error) {
-                  classifyFailure(error)
-                  return null
-                }
-              }
-
-              const validation = validateOpenAnswer(question, answer)
-              const anyFilled = (answer.answers ?? []).some((value) => value.trim() !== "")
-              if (!anyFilled) return null
-              if (!validation.complete || !validation.valid) {
-                // Manual finish was blocked above; auto-submit reaches here
-                // only with an answer it cannot send, so it stays ungraded.
+              if (isTerminalSubmissionRefusal(message)) {
+                // The server's clock is final. Keep the answers it did
+                // accept and finish anyway instead of dead-ending on a
+                // rejection that can never succeed.
+                terminal.waived = true
                 return null
               }
+              rejected.push({ attemptId: question.attemptId, message })
+              return null
+            }
+
+            if (question.mode === "closed") {
+              if (answer.selectedOption == null) return null
+              noteFirstSubmission(question.attemptId, answer)
               try {
                 const result = await studentApi.submitAnswer({
                   attemptId: question.attemptId,
-                  answers: validation.parsed,
+                  selectedOption: answer.selectedOption,
                 })
                 return { attemptId: question.attemptId, result }
               } catch (error) {
                 classifyFailure(error)
                 return null
               }
-            },
-          ),
+            }
+
+            const validation = validateOpenAnswer(question, answer)
+            const anyFilled = (answer.answers ?? []).some((value) => value.trim() !== "")
+            if (!anyFilled) return null
+            if (!validation.complete || !validation.valid) {
+              // Manual finish was blocked above; auto-submit reaches here
+              // only with an answer it cannot send, so it stays ungraded.
+              return null
+            }
+            noteFirstSubmission(question.attemptId, answer)
+            try {
+              const result = await studentApi.submitAnswer({
+                attemptId: question.attemptId,
+                answers: validation.parsed,
+              })
+              return { attemptId: question.attemptId, result }
+            } catch (error) {
+              classifyFailure(error)
+              return null
+            }
+          },
         )
+
+        // Persist the first answer sent before any request can race a reload.
+        // If the response is lost, a later retry can then show what the server
+        // actually kept instead of an answer edited in the meantime.
+        if (firstSubmissionSnapshotChanged) {
+          setSubmittedAnswers(firstSubmittedAnswers)
+          if (userId) {
+            const previous = loadTestRun(userId)
+            const sameSession = previous?.session.sessionId === session.sessionId
+            saveTestRun(userId, {
+              session,
+              input: startInput,
+              answers: answersByAttempt,
+              clockOffsetMs: clockOffset,
+              results: sameSession ? previous?.results : undefined,
+              review: session.questions.map((question) => ({
+                question,
+                answer: answersByAttempt[question.attemptId] ?? {},
+                result: gradedResults[question.attemptId],
+              })),
+              submittedAnswers: firstSubmittedAnswers,
+              gradedAttemptIds,
+              failedAttemptIds,
+              failures,
+            })
+          }
+        }
+
+        const outcomes = await Promise.allSettled(pending)
 
         for (const outcome of outcomes) {
           if (outcome.status === "fulfilled" && outcome.value?.result) {
             resultsByAttempt.set(outcome.value.attemptId, outcome.value.result)
           }
         }
+        for (const attemptId of resultsByAttempt.keys()) lockedAttemptIds.add(attemptId)
+        const nextGradedAttemptIds = session.questions
+          .map((question) => question.attemptId)
+          .filter((attemptId) => lockedAttemptIds.has(attemptId))
+        setGradedAttemptIds(nextGradedAttemptIds)
 
         const nextGraded: Record<string, PracticeAnswerResult> = {}
         for (const [attemptId, result] of resultsByAttempt) nextGraded[attemptId] = result
         setGradedResults(nextGraded)
 
+        // An ALREADY_GRADED retry may follow an edit made while the first
+        // request was in flight. Restore the first answer actually sent so
+        // the locked question and the final review agree with the server.
+        const reviewAnswers = { ...answersByAttempt }
+        for (const attemptId of alreadyGradedAttemptIds) {
+          const original = firstSubmittedAnswers[attemptId]
+          if (original !== undefined) reviewAnswers[attemptId] = original
+        }
+        if (alreadyGradedAttemptIds.size > 0) setAnswersByAttempt(reviewAnswers)
+
         const review: TestReviewItem[] = session.questions.map((question) => ({
           question,
-          answer: answersByAttempt[question.attemptId] ?? {},
+          answer: reviewAnswers[question.attemptId] ?? {},
           result: resultsByAttempt.get(question.attemptId),
         }))
 
@@ -498,9 +575,11 @@ export function StudentTestPage() {
             saveTestRun(userId, {
               session,
               input: startInput,
-              answers: answersByAttempt,
+              answers: reviewAnswers,
               clockOffsetMs: clockOffset,
               review,
+              submittedAnswers: firstSubmittedAnswers,
+              gradedAttemptIds: nextGradedAttemptIds,
               failedAttemptIds: ids,
               failures: rejected,
             })
@@ -520,10 +599,12 @@ export function StudentTestPage() {
           saveTestRun(userId, {
             session,
             input: startInput,
-            answers: answersByAttempt,
+            answers: reviewAnswers,
             clockOffsetMs: clockOffset,
             results,
             review,
+            submittedAnswers: firstSubmittedAnswers,
+            gradedAttemptIds: nextGradedAttemptIds,
             failedAttemptIds: [],
             failures: [],
           })
@@ -560,7 +641,11 @@ export function StudentTestPage() {
       session,
       hydratedSessionId,
       gradedResults,
+      gradedAttemptIds,
       answersByAttempt,
+      submittedAnswers,
+      failedAttemptIds,
+      failures,
       userId,
       startInput,
       clockOffset,
@@ -704,7 +789,11 @@ export function StudentTestPage() {
             index={index}
             question={question}
             answer={answersByAttempt[question.attemptId] ?? {}}
-            disabled={isSubmitting || gradedResults[question.attemptId] != null}
+            disabled={
+              isSubmitting ||
+              gradedResults[question.attemptId] != null ||
+              gradedAttemptIds.includes(question.attemptId)
+            }
             onChange={(next) =>
               setAnswersByAttempt((prev) => ({ ...prev, [question.attemptId]: next }))
             }

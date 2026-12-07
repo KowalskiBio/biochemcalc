@@ -34,6 +34,18 @@ export interface StudentAnalytics extends AnalyticsFraction {
   username: string
 }
 
+export interface TestAnalytics extends AnalyticsFraction {
+  testId: string
+  title: string
+  submitted: number
+  verifiable: number
+}
+
+export interface BiomoleculeTestAnalyticsSource {
+  test: AnalyticsTest & Pick<BiomoleculeTest, "id" | "title">
+  attempts: readonly BiomoleculeTestAttemptSummary[]
+}
+
 export interface BiomoleculeAnalytics {
   /** Every attempt row, including unsubmitted drafts. */
   attempts: number
@@ -47,6 +59,11 @@ export interface BiomoleculeAnalytics {
   byMolecule: MoleculeAnalytics[]
   confusions: ConfusionAnalytics[]
   students: StudentAnalytics[]
+}
+
+export interface BiomoleculeOverviewAnalytics extends BiomoleculeAnalytics {
+  /** One row per test with at least one submission in the selected range. */
+  byTest: TestAnalytics[]
 }
 
 type AnalyticsTest = Pick<
@@ -149,7 +166,11 @@ export function aggregateBiomoleculeAttempts(
 
       if (row.correct) continue
       const expected = correctOption(row.question)
-      const key = `${row.question.type}\u0000${row.selectedKey ?? ""}\u0000${expected?.key ?? ""}`
+      const selected = row.question.options.find((option) => option.key === row.selectedKey)
+      // Option keys (A/B/C…) repeat across questions; group by the actual
+      // selected and expected molecules so class-wide confusions never merge
+      // two different pairs that happened to use the same letters.
+      const key = `${row.question.type}\u0000${selected?.moleculeId ?? row.selectedKey ?? ""}\u0000${expected?.moleculeId ?? expected?.key ?? ""}`
       const existing = confusions.get(key)
       if (existing) {
         existing.count += 1
@@ -186,6 +207,103 @@ export function aggregateBiomoleculeAttempts(
     students: [...students.values()].sort(
       (a, b) => byWeakness(a, b) || a.username.localeCompare(b.username),
     ),
+  }
+}
+
+/**
+ * Section-wide variant of `aggregateBiomoleculeAttempts`. Each test is
+ * regraded independently (its own seed and material snapshot semantics), then
+ * the verified rows are merged into class-level type/molecule/student tables.
+ */
+export function aggregateBiomoleculeTests(
+  sources: readonly BiomoleculeTestAnalyticsSource[],
+  molecules: Biomolecule[],
+): BiomoleculeOverviewAnalytics {
+  const byType = new Map<QuizQuestionType, AnalyticsFraction>()
+  const byMolecule = new Map<string, AnalyticsFraction>()
+  const confusions = new Map<string, ConfusionAnalytics>()
+  const students = new Map<string, StudentAnalytics>()
+  const byTest: TestAnalytics[] = []
+  let attempts = 0
+  let submitted = 0
+  let verifiable = 0
+  let correct = 0
+  let total = 0
+
+  const addFraction = (
+    map: Map<string, AnalyticsFraction>,
+    key: string,
+    value: AnalyticsFraction,
+  ) => {
+    const target = fraction(map, key)
+    target.correct += value.correct
+    target.total += value.total
+  }
+
+  for (const source of sources) {
+    const part = aggregateBiomoleculeAttempts(source.test, source.attempts, molecules)
+    attempts += part.attempts
+    submitted += part.submitted
+    verifiable += part.verifiable
+    correct += part.correct
+    total += part.total
+
+    if (part.submitted > 0) {
+      byTest.push({
+        testId: source.test.id,
+        title: source.test.title,
+        submitted: part.submitted,
+        verifiable: part.verifiable,
+        correct: part.correct,
+        total: part.total,
+      })
+    }
+
+    for (const row of part.byType) addFraction(byType, row.type, row)
+    for (const row of part.byMolecule) addFraction(byMolecule, row.moleculeId, row)
+
+    for (const row of part.students) {
+      const existing = students.get(row.userId)
+      if (existing) {
+        existing.correct += row.correct
+        existing.total += row.total
+      } else {
+        students.set(row.userId, { ...row })
+      }
+    }
+
+    for (const row of part.confusions) {
+      const key = `${row.type}\u0000${row.selectedName}\u0000${row.correctName}`
+      const existing = confusions.get(key)
+      if (existing) {
+        existing.count += row.count
+      } else {
+        confusions.set(key, { ...row })
+      }
+    }
+  }
+
+  const nameOf = (id: string) => molecules.find((molecule) => molecule.slug === id)?.name ?? id
+
+  return {
+    attempts,
+    submitted,
+    verifiable,
+    correct,
+    total,
+    byType: [...byType]
+      .map(([type, value]) => ({ type, ...value }))
+      .sort((a, b) => byWeakness(a, b) || a.type.localeCompare(b.type)),
+    byMolecule: [...byMolecule]
+      .map(([moleculeId, value]) => ({ moleculeId, name: nameOf(moleculeId), ...value }))
+      .sort((a, b) => byWeakness(a, b) || a.name.localeCompare(b.name)),
+    confusions: [...confusions.values()].sort(
+      (a, b) => b.count - a.count || a.selectedName.localeCompare(b.selectedName),
+    ),
+    students: [...students.values()].sort(
+      (a, b) => byWeakness(a, b) || a.username.localeCompare(b.username),
+    ),
+    byTest: byTest.sort((a, b) => byWeakness(a, b) || a.title.localeCompare(b.title, "cs")),
   }
 }
 

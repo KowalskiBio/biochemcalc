@@ -12,6 +12,7 @@ import { BiomoleculesProjectionPage } from "@/pages/biomolecules-projection-page
 import { BiomoleculesQuizPage } from "@/pages/biomolecules-quiz-page"
 import { BiomoleculesReportsPage } from "@/pages/biomolecules-reports-page"
 import { BiomoleculesResponseHistoryPage } from "@/pages/biomolecules-response-history-page"
+import { BiomoleculesStatisticsPage } from "@/pages/biomolecules-statistics-page"
 import { BiomoleculesStreakPage } from "@/pages/biomolecules-streak-page"
 import { BiomoleculesTestPage } from "@/pages/biomolecules-test-page"
 import { BiomoleculesTestResultPage } from "@/pages/biomolecules-test-result-page"
@@ -98,6 +99,7 @@ function TeacherRoutes() {
             <Route path="/biomolekuly/projekce" element={<BiomoleculesProjectionPage />} />
             <Route path="/biomolekuly/hlaseni" element={<BiomoleculesReportsPage />} />
             <Route path="/biomolekuly/historie" element={<BiomoleculesHistoryPage />} />
+            <Route path="/biomolekuly/statistiky" element={<BiomoleculesStatisticsPage />} />
             <Route path="/biomolekuly/testy" element={<BiomoleculesTestsHubPage />} />
             <Route
               path="/biomolekuly/testy/vytvorit/klasicky"
