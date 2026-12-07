@@ -1,7 +1,8 @@
 import { BarChart3, Download, RefreshCw, Search } from "lucide-react"
-import { useCallback, useEffect, useId, useMemo, useState } from "react"
+import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react"
 
 import { StatTable, statSearchKey } from "@/components/statistics/stat-table"
+import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card"
 import { Input } from "@/components/ui/input"
@@ -35,11 +36,19 @@ import {
   type PeptidovkaOverviewAnalytics,
 } from "@/lib/analytics/peptidovka-analytics"
 import {
+  type ActivityGroupStat,
+  type ActivityTotals,
+  type ActivityUserStat,
+  type BiomoleculePracticeStats,
   type BiomoleculeTestAttemptSummary,
   type BiomoleculeTestsTeacherPage,
   biomoleculesApi,
+  type PeptidovkaActivityGroupStat,
+  type PeptidovkaActivityUserStat,
+  type PeptidovkaPracticeStats,
   type PeptidovkaTestAttemptSummary,
   type PeptidovkaTestsTeacherPage,
+  type PracticeActivityStatistics,
 } from "@/lib/biomolecules-api"
 import { extractErrorMessage } from "@/lib/http"
 import { stripRichMarkup } from "@/lib/rich-text"
@@ -73,6 +82,251 @@ function filterAttempts<T extends BiomoleculeTestAttemptSummary | PeptidovkaTest
   now: number,
 ): T[] {
   return attempts.filter((attempt) => inStatisticsRange(attempt.submittedAt, range, now))
+}
+
+function byWeakness(a: { correct: number; answered: number }, b: typeof a): number {
+  const aRate = a.answered === 0 ? 0 : a.correct / a.answered
+  const bRate = b.answered === 0 ? 0 : b.correct / b.answered
+  return aRate - bRate || b.answered - a.answered
+}
+
+export interface PracticeStatRow {
+  key: string
+  label: string
+  sessions: number
+  answered?: number
+  correct?: number
+  solved?: number
+  totalSeconds?: number
+}
+
+export function activityUserRows(users: readonly ActivityUserStat[]): PracticeStatRow[] {
+  return users
+    .map((row) => ({
+      key: row.userId,
+      label: row.username,
+      sessions: row.sessions,
+      answered: row.answered,
+      correct: row.correct,
+    }))
+    .sort(byWeakness)
+}
+
+export function activityGroupRows(
+  groups: readonly ActivityGroupStat[],
+  labelOf: (key: string) => string,
+): PracticeStatRow[] {
+  return groups
+    .map((row) => ({
+      key: row.key,
+      label: labelOf(row.key),
+      sessions: row.sessions,
+      answered: row.answered,
+      correct: row.correct,
+    }))
+    .sort(byWeakness)
+}
+
+function bySolved(
+  a: { solved?: number; totalSeconds?: number; label: string },
+  b: typeof a,
+): number {
+  return (
+    (b.solved ?? 0) - (a.solved ?? 0) ||
+    (a.totalSeconds ?? 0) - (b.totalSeconds ?? 0) ||
+    a.label.localeCompare(b.label, "cs")
+  )
+}
+
+export function peptidovkaUserRows(
+  users: readonly PeptidovkaActivityUserStat[],
+): PracticeStatRow[] {
+  return users
+    .map((row) => ({
+      key: row.userId,
+      label: row.username,
+      sessions: row.sessions,
+      solved: row.solved,
+      totalSeconds: row.totalSeconds,
+    }))
+    .sort(bySolved)
+}
+
+export function peptidovkaGroupRows(
+  groups: readonly PeptidovkaActivityGroupStat[],
+  labelOf: (key: string) => string,
+): PracticeStatRow[] {
+  return groups
+    .map((row) => ({
+      key: row.key,
+      label: labelOf(row.key),
+      sessions: row.sessions,
+      solved: row.solved,
+      totalSeconds: row.totalSeconds,
+    }))
+    .sort(bySolved)
+}
+
+export function formatDuration(totalSeconds: number): string {
+  const rounded = Math.max(0, Math.round(totalSeconds))
+  const hours = Math.floor(rounded / 3600)
+  const minutes = Math.floor((rounded % 3600) / 60)
+  const seconds = rounded % 60
+  if (hours > 0) {
+    return cs.statisticsTime.hoursMinutes
+      .replace("{hours}", String(hours))
+      .replace("{minutes}", String(minutes))
+  }
+  if (minutes > 0) {
+    return cs.statisticsTime.minutesSeconds
+      .replace("{minutes}", String(minutes))
+      .replace("{seconds}", String(seconds))
+  }
+  return `${seconds} s`
+}
+
+function biomoleculeModeLabel(key: string): string {
+  if (key === "easy") return cs.biomolekuly.quiz.mode.easy
+  if (key === "hard") return cs.biomolekuly.quiz.mode.hard
+  return key
+}
+
+function peptidovkaModeLabel(key: string): string {
+  if (key === "ucen") return cs.peptidovka.runTitle.ucen
+  if (key === "mistr") return cs.peptidovka.runTitle.mistr
+  return key
+}
+
+/** Free-practice table: Biomolekuly success rates or Peptidovka solved/time. */
+function PracticeStatTable({
+  title,
+  description,
+  rows,
+  labelColumn,
+  emptyText,
+  searchPlaceholder,
+  mode,
+}: {
+  title: string
+  description: string
+  rows: PracticeStatRow[]
+  labelColumn: string
+  emptyText: string
+  searchPlaceholder?: string
+  mode: "rate" | "time"
+}) {
+  const [query, setQuery] = useState("")
+  const searchId = useId()
+  const visibleRows = useMemo(() => {
+    const key = statSearchKey(query.trim())
+    if (key === "") return rows
+    return rows.filter((row) => statSearchKey(row.label).includes(key))
+  }, [query, rows])
+  const showSearch = rows.length > 3
+
+  return (
+    <Card>
+      <CardHeader className="space-y-3 p-4 pb-3">
+        <div className="flex flex-wrap items-start justify-between gap-2">
+          <div className="space-y-1">
+            <CardTitle className="text-base">{title}</CardTitle>
+            <CardDescription>{description}</CardDescription>
+          </div>
+          {showSearch && query.trim() !== "" && (
+            <span className="text-xs tabular-nums text-muted-foreground">
+              {visibleRows.length}/{rows.length}
+            </span>
+          )}
+        </div>
+        {showSearch && (
+          <div className="relative">
+            <Search className="pointer-events-none absolute left-2.5 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" />
+            <Input
+              id={searchId}
+              type="search"
+              value={query}
+              onChange={(event) => setQuery(event.target.value)}
+              placeholder={searchPlaceholder ?? common.searchTable}
+              aria-label={searchPlaceholder ?? common.searchTable}
+              className="h-8 pl-8 text-sm"
+            />
+          </div>
+        )}
+      </CardHeader>
+      <CardContent className="p-4 pt-0">
+        {rows.length === 0 ? (
+          <p className="text-sm text-muted-foreground">{emptyText}</p>
+        ) : visibleRows.length === 0 ? (
+          <p className="text-sm text-muted-foreground">{common.noSearchResults}</p>
+        ) : (
+          <div className="max-h-72 overflow-auto rounded-[4px] border">
+            <Table containerClassName="overflow-visible">
+              <TableHeader>
+                <TableRow className="hover:bg-transparent">
+                  <TableHead className="sticky top-0 z-10 h-9 bg-card">{labelColumn}</TableHead>
+                  <TableHead className="sticky top-0 z-10 h-9 bg-card text-right">
+                    {strings.sessionsColumn}
+                  </TableHead>
+                  {mode === "rate" ? (
+                    <>
+                      <TableHead className="sticky top-0 z-10 h-9 bg-card text-right">
+                        {common.columnAnswered}
+                      </TableHead>
+                      <TableHead className="sticky top-0 z-10 h-9 bg-card text-right">
+                        {common.columnCorrect}
+                      </TableHead>
+                      <TableHead className="sticky top-0 z-10 h-9 bg-card text-right">
+                        {common.columnRate}
+                      </TableHead>
+                    </>
+                  ) : (
+                    <>
+                      <TableHead className="sticky top-0 z-10 h-9 bg-card text-right">
+                        {strings.solvedColumn}
+                      </TableHead>
+                      <TableHead className="sticky top-0 z-10 h-9 bg-card text-right">
+                        {strings.timeColumn}
+                      </TableHead>
+                    </>
+                  )}
+                </TableRow>
+              </TableHeader>
+              <TableBody>
+                {visibleRows.map((row) => (
+                  <TableRow key={row.key}>
+                    <TableCell className="max-w-[28rem] py-1.5">{row.label}</TableCell>
+                    <TableCell className="py-1.5 text-right tabular-nums">{row.sessions}</TableCell>
+                    {mode === "rate" ? (
+                      <>
+                        <TableCell className="py-1.5 text-right tabular-nums">
+                          {row.answered ?? 0}
+                        </TableCell>
+                        <TableCell className="py-1.5 text-right tabular-nums">
+                          {row.correct ?? 0}
+                        </TableCell>
+                        <TableCell className="py-1.5 text-right tabular-nums">
+                          {percent(row.correct ?? 0, row.answered ?? 0)}
+                        </TableCell>
+                      </>
+                    ) : (
+                      <>
+                        <TableCell className="py-1.5 text-right tabular-nums">
+                          {row.solved ?? 0}
+                        </TableCell>
+                        <TableCell className="py-1.5 text-right tabular-nums">
+                          {formatDuration(row.totalSeconds ?? 0)}
+                        </TableCell>
+                      </>
+                    )}
+                  </TableRow>
+                ))}
+              </TableBody>
+            </Table>
+          </div>
+        )}
+      </CardContent>
+    </Card>
+  )
 }
 
 function ConfusionsCard({ rows }: { rows: ConfusionAnalytics[] }) {
@@ -150,16 +404,109 @@ function ConfusionsCard({ rows }: { rows: ConfusionAnalytics[] }) {
   )
 }
 
-function biomoleculeCsv(
-  analytics: BiomoleculeOverviewAnalytics,
-  range: RangeKey,
+function activityCsvRows(
+  title: string,
+  totals: ActivityTotals,
+  users: readonly ActivityUserStat[],
+  groups: readonly (readonly [string, readonly ActivityGroupStat[]])[],
 ): (string | number)[][] {
   return [
+    [title, strings.practiceBadge],
+    [common.overall, percent(totals.correct, totals.answered)],
+    [common.answeredLabel, totals.answered],
+    [common.columnCorrect, totals.correct],
+    [strings.sessionsLabel, totals.sessions],
+    [strings.studentsLabel, totals.students],
+    [],
+    [
+      common.byUserTitle,
+      strings.sessionsColumn,
+      common.columnAnswered,
+      common.columnCorrect,
+      common.columnRate,
+    ],
+    ...users.map((row) => [
+      row.username,
+      row.sessions,
+      row.answered,
+      row.correct,
+      percent(row.correct, row.answered),
+    ]),
+    ...groups.flatMap(([groupTitle, rows]) => [
+      [],
+      [
+        groupTitle,
+        strings.sessionsColumn,
+        common.columnAnswered,
+        common.columnCorrect,
+        common.columnRate,
+      ],
+      ...rows.map((row) => [
+        row.key,
+        row.sessions,
+        row.answered,
+        row.correct,
+        percent(row.correct, row.answered),
+      ]),
+    ]),
+  ]
+}
+
+function peptidovkaActivityCsvRows(
+  practice: PeptidovkaPracticeStats,
+  groups: readonly (readonly [string, readonly PeptidovkaActivityGroupStat[]])[],
+): (string | number)[][] {
+  return [
+    [strings.peptidovkaPracticeTitle, strings.practiceBadge],
+    [strings.solvedLabel, practice.solved],
+    [strings.sessionsLabel, practice.sessions],
+    [strings.studentsLabel, practice.students],
+    [strings.timeColumn, formatDuration(practice.totalSeconds)],
+    [],
+    [common.byUserTitle, strings.sessionsColumn, strings.solvedColumn, strings.timeColumn],
+    ...practice.byUser.map((row) => [
+      row.username,
+      row.sessions,
+      row.solved,
+      formatDuration(row.totalSeconds),
+    ]),
+    ...groups.flatMap(([groupTitle, rows]) => [
+      [],
+      [groupTitle, strings.sessionsColumn, strings.solvedColumn, strings.timeColumn],
+      ...rows.map((row) => [row.key, row.sessions, row.solved, formatDuration(row.totalSeconds)]),
+    ]),
+  ]
+}
+
+function biomoleculeCsv(
+  analytics: BiomoleculeOverviewAnalytics | null,
+  practice: BiomoleculePracticeStats | null,
+  range: RangeKey,
+  scopeName: (key: string) => string,
+): (string | number)[][] {
+  const rows: (string | number)[][] = [
     [strings.title, strings.kindBiomolecules],
     [
       common.filterRange,
       range === "all" ? common.rangeAll : common.rangeDays.replace("{days}", range),
     ],
+    [],
+  ]
+  if (practice !== null) {
+    const practiceRows = activityCsvRows(strings.practiceTitle, practice, practice.byUser, [
+      [strings.byScopeTitle, practice.byScope.map((row) => ({ ...row, key: scopeName(row.key) }))],
+      [
+        strings.byModeTitle,
+        practice.byMode.map((row) => ({ ...row, key: biomoleculeModeLabel(row.key) })),
+      ],
+    ])
+    rows.push(...practiceRows)
+  }
+  if (analytics === null || analytics.submitted === 0) return rows
+
+  rows.push(
+    [],
+    [strings.testsTitle],
     [common.overall, percent(analytics.correct, analytics.total)],
     [common.answeredLabel, analytics.total],
     [strings.submittedLabel, analytics.submitted],
@@ -214,19 +561,38 @@ function biomoleculeCsv(
       row.correct,
       percent(row.correct, row.total),
     ]),
-  ]
+  )
+  return rows
 }
 
 function peptidovkaCsv(
-  analytics: PeptidovkaOverviewAnalytics,
+  analytics: PeptidovkaOverviewAnalytics | null,
+  practice: PeptidovkaPracticeStats | null,
   range: RangeKey,
 ): (string | number)[][] {
-  return [
+  const rows: (string | number)[][] = [
     [strings.title, strings.kindPeptidovka],
     [
       common.filterRange,
       range === "all" ? common.rangeAll : common.rangeDays.replace("{days}", range),
     ],
+    [],
+  ]
+  if (practice !== null) {
+    rows.push(
+      ...peptidovkaActivityCsvRows(practice, [
+        [
+          strings.byModeTitle,
+          practice.byMode.map((row) => ({ ...row, key: peptidovkaModeLabel(row.key) })),
+        ],
+      ]),
+    )
+  }
+  if (analytics === null || analytics.submitted === 0) return rows
+
+  rows.push(
+    [],
+    [strings.testsTitle],
     [common.overall, percent(analytics.correct, analytics.total)],
     [common.answeredLabel, analytics.total],
     [strings.submittedLabel, analytics.submitted],
@@ -246,37 +612,48 @@ function peptidovkaCsv(
       row.correct,
       percent(row.correct, row.total),
     ]),
-  ]
+  )
+  return rows
 }
 
-/** Teacher statistics across all classic Biomolekuly and Peptidovka tests. */
+/** Teacher free-practice activity and verified Biomolekuly/Peptidovka tests. */
 export function BiomoleculesStatisticsPage() {
   const loaded = useBiomoleculeDataLoaded()
   const molecules = useBiomoleculeDataStore((state) => state.molecules)
+  const categories = useBiomoleculeDataStore((state) => state.categories)
+  const topics = useBiomoleculeDataStore((state) => state.topics)
   const [pages, setPages] = useState<{
     biomolecules: BiomoleculeTestsTeacherPage
     peptidovka: PeptidovkaTestsTeacherPage
   } | null>(null)
+  const [activity, setActivity] = useState<PracticeActivityStatistics | null>(null)
   const [kind, setKind] = useState<TestKind>("biomolecules")
   const [range, setRange] = useState<RangeKey>("90")
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
+  const requestId = useRef(0)
 
   const load = useCallback(async () => {
+    const request = ++requestId.current
     setLoading(true)
     setError(null)
     try {
-      const [biomolecules, peptidovka] = await Promise.all([
+      const days = range === "all" ? null : (Number(range) as 30 | 90 | 365)
+      const [biomolecules, peptidovka, practice] = await Promise.all([
         biomoleculesApi.biomoleculeTests(),
         biomoleculesApi.peptidovkaTests(),
+        biomoleculesApi.activityStatistics(days),
       ])
+      if (request !== requestId.current) return
       setPages({ biomolecules, peptidovka })
+      setActivity(practice)
     } catch (cause) {
+      if (request !== requestId.current) return
       setError(extractErrorMessage(cause, common.loadError))
     } finally {
-      setLoading(false)
+      if (request === requestId.current) setLoading(false)
     }
-  }, [])
+  }, [range])
 
   useEffect(() => {
     void load()
@@ -286,6 +663,17 @@ export function BiomoleculesStatisticsPage() {
     const serverNow = Date.parse(pages?.biomolecules.serverNow ?? "")
     return Number.isFinite(serverNow) ? serverNow : Date.now()
   }, [pages])
+  const scopeName = useCallback(
+    (key: string) => {
+      if (key === "*") return strings.allUngroupedScope
+      const category = categories.find((candidate) => candidate.slug === key)
+      if (category) return category.name
+      const topic = topics.find((candidate) => candidate.slug === key)
+      if (topic) return `${topic.name} (${strings.topicScope})`
+      return key
+    },
+    [categories, topics],
+  )
   const biomoleculeSources = useMemo(
     () =>
       (pages?.biomolecules.tests ?? []).map((view) => ({
@@ -318,19 +706,21 @@ export function BiomoleculesStatisticsPage() {
   )
 
   const analytics = kind === "biomolecules" ? biomoleculeAnalytics : peptidovkaAnalytics
+  const biomoleculePractice = activity?.biomolecules ?? null
+  const peptidovkaPractice = activity?.peptidovka ?? null
+  const practice = kind === "biomolecules" ? biomoleculePractice : peptidovkaPractice
+  const hasPractice = (practice?.sessions ?? 0) > 0
+  const hasTests = (analytics?.submitted ?? 0) > 0
   const busy = loading || !loaded
 
   const exportCsv = () => {
-    if (analytics === null || analytics.submitted === 0) return
+    if (!hasPractice && !hasTests) return
     const rows =
-      kind === "biomolecules" && biomoleculeAnalytics !== null
-        ? biomoleculeCsv(biomoleculeAnalytics, range)
-        : peptidovkaAnalytics !== null
-          ? peptidovkaCsv(peptidovkaAnalytics, range)
-          : null
-    if (rows === null) return
+      kind === "biomolecules"
+        ? biomoleculeCsv(biomoleculeAnalytics, activity?.biomolecules ?? null, range, scopeName)
+        : peptidovkaCsv(peptidovkaAnalytics, activity?.peptidovka ?? null, range)
     downloadCsvFile(
-      `${sanitizeFilename(strings.filename)}-${kind === "biomolecules" ? "testy" : "peptidovka"}-statistika.csv`,
+      `${sanitizeFilename(strings.filename)}-${kind === "biomolecules" ? "biomolekuly" : "peptidovka"}-statistika.csv`,
       rows,
     )
   }
@@ -363,6 +753,15 @@ export function BiomoleculesStatisticsPage() {
       answered: row.total,
       correct: row.correct,
     })) ?? []
+  const practiceStudentRows =
+    kind === "biomolecules"
+      ? activityUserRows(biomoleculePractice?.byUser ?? [])
+      : peptidovkaUserRows(peptidovkaPractice?.byUser ?? [])
+  const practiceScopeRows = activityGroupRows(biomoleculePractice?.byScope ?? [], scopeName)
+  const practiceModeRows =
+    kind === "biomolecules"
+      ? activityGroupRows(biomoleculePractice?.byMode ?? [], biomoleculeModeLabel)
+      : peptidovkaGroupRows(peptidovkaPractice?.byMode ?? [], peptidovkaModeLabel)
 
   return (
     <div className="space-y-6">
@@ -379,11 +778,7 @@ export function BiomoleculesStatisticsPage() {
             <RefreshCw />
             {common.refresh}
           </Button>
-          <Button
-            size="sm"
-            onClick={exportCsv}
-            disabled={analytics === null || analytics.submitted === 0}
-          >
+          <Button size="sm" onClick={exportCsv} disabled={!hasPractice && !hasTests}>
             <Download />
             {common.exportCsv}
           </Button>
@@ -436,80 +831,201 @@ export function BiomoleculesStatisticsPage() {
             </Button>
           </CardContent>
         </Card>
-      ) : analytics === null || analytics.submitted === 0 ? (
-        <Card>
-          <CardContent className="py-8 text-center text-sm text-muted-foreground">
-            {strings.noData}
-          </CardContent>
-        </Card>
       ) : (
-        <>
-          <Card>
-            <CardContent className="flex flex-wrap items-center gap-x-8 gap-y-2 p-4">
-              <p className="text-sm">
-                <span className="font-medium">{common.overall}:</span>{" "}
-                {percent(analytics.correct, analytics.total)}{" "}
-                <span className="text-muted-foreground">
-                  ({analytics.correct}/{analytics.total})
-                </span>
-              </p>
-              <p className="text-sm text-muted-foreground">
-                {strings.submittedLabel}: {analytics.submitted}
-              </p>
-              {analytics.verifiable < analytics.submitted && (
-                <p className="text-sm text-muted-foreground">
-                  {analyticsStrings.unverifiable.replace(
-                    "{count}",
-                    String(analytics.submitted - analytics.verifiable),
-                  )}
-                </p>
-              )}
-            </CardContent>
-          </Card>
-
-          <div className="grid gap-6 xl:grid-cols-2">
-            <StatTable
-              title={strings.byTestTitle}
-              description={strings.byTestDescription}
-              rows={testRows}
-              labelColumn={strings.columnTest}
-              emptyText={strings.noData}
-              searchPlaceholder={common.searchTests}
-            />
-            <StatTable
-              title={common.byUserTitle}
-              description={common.byUserDescription}
-              rows={studentRows}
-              labelColumn={common.columnStudent}
-              emptyText={strings.noData}
-              searchPlaceholder={common.searchStudents}
-            />
-          </div>
-
-          {kind === "biomolecules" && biomoleculeAnalytics !== null && (
-            <>
-              <div className="grid gap-6 xl:grid-cols-2">
-                <StatTable
-                  title={analyticsStrings.byTypeTitle}
-                  description={strings.byTypeDescription}
-                  rows={typeRows}
-                  labelColumn={analyticsStrings.columnType}
-                  emptyText={strings.noData}
-                  searchPlaceholder={common.searchTable}
-                />
-                <StatTable
-                  title={analyticsStrings.byMoleculeTitle}
-                  description={strings.byMoleculeDescription}
-                  rows={moleculeRows}
-                  labelColumn={analyticsStrings.columnMolecule}
-                  emptyText={strings.noData}
-                  searchPlaceholder={common.searchTable}
-                />
+        <div className="space-y-8">
+          <section className="space-y-3">
+            <div className="space-y-1">
+              <div className="flex flex-wrap items-center gap-2">
+                <h2 className="text-lg font-semibold tracking-tight">
+                  {kind === "biomolecules"
+                    ? strings.practiceTitle
+                    : strings.peptidovkaPracticeTitle}
+                </h2>
+                <Badge variant="secondary">{strings.practiceBadge}</Badge>
               </div>
-              <ConfusionsCard rows={biomoleculeAnalytics.confusions} />
-            </>
-          )}
-        </>
+              <p className="text-sm text-muted-foreground">
+                {kind === "biomolecules"
+                  ? strings.practiceDescription
+                  : strings.peptidovkaPracticeDescription}
+              </p>
+            </div>
+
+            {!hasPractice || practice === null ? (
+              <Card>
+                <CardContent className="py-8 text-center text-sm text-muted-foreground">
+                  {strings.noPracticeData}
+                </CardContent>
+              </Card>
+            ) : (
+              <>
+                <Card>
+                  <CardContent className="flex flex-wrap items-center gap-x-8 gap-y-2 p-4">
+                    {kind === "biomolecules" ? (
+                      biomoleculePractice !== null && (
+                        <p className="text-sm">
+                          <span className="font-medium">{common.overall}:</span>{" "}
+                          {percent(biomoleculePractice.correct, biomoleculePractice.answered)}{" "}
+                          <span className="text-muted-foreground">
+                            ({biomoleculePractice.correct}/{biomoleculePractice.answered})
+                          </span>
+                        </p>
+                      )
+                    ) : peptidovkaPractice !== null ? (
+                      <p className="text-sm">
+                        <span className="font-medium">{strings.solvedLabel}:</span>{" "}
+                        {peptidovkaPractice.solved}
+                      </p>
+                    ) : null}
+                    <p className="text-sm text-muted-foreground">
+                      {strings.sessionsLabel}: {practice.sessions}
+                    </p>
+                    <p className="text-sm text-muted-foreground">
+                      {strings.studentsLabel}: {practice.students}
+                    </p>
+                    {kind === "peptidovka" && peptidovkaPractice !== null && (
+                      <p className="text-sm text-muted-foreground">
+                        {strings.timeColumn}: {formatDuration(peptidovkaPractice.totalSeconds)}
+                      </p>
+                    )}
+                  </CardContent>
+                </Card>
+
+                <div className="grid gap-6 xl:grid-cols-2">
+                  <PracticeStatTable
+                    title={common.byUserTitle}
+                    description={
+                      kind === "biomolecules"
+                        ? common.byUserDescription
+                        : strings.bySolvedDescription
+                    }
+                    rows={practiceStudentRows}
+                    labelColumn={common.columnStudent}
+                    emptyText={strings.noPracticeData}
+                    searchPlaceholder={common.searchStudents}
+                    mode={kind === "biomolecules" ? "rate" : "time"}
+                  />
+                  {kind === "biomolecules" ? (
+                    <PracticeStatTable
+                      title={strings.byScopeTitle}
+                      description={strings.byScopeDescription}
+                      rows={practiceScopeRows}
+                      labelColumn={cs.biomolekuly.quiz.categoryLabel}
+                      emptyText={strings.noPracticeData}
+                      searchPlaceholder={common.searchTable}
+                      mode="rate"
+                    />
+                  ) : (
+                    <PracticeStatTable
+                      title={strings.byModeTitle}
+                      description={strings.bySolvedDescription}
+                      rows={practiceModeRows}
+                      labelColumn={cs.biomolekuly.quiz.modeLabel}
+                      emptyText={strings.noPracticeData}
+                      searchPlaceholder={common.searchTable}
+                      mode="time"
+                    />
+                  )}
+                </div>
+                {kind === "biomolecules" && practiceModeRows.length > 0 && (
+                  <div className="grid gap-6 xl:grid-cols-2">
+                    <PracticeStatTable
+                      title={strings.byModeTitle}
+                      description={strings.byModeDescription}
+                      rows={practiceModeRows}
+                      labelColumn={cs.biomolekuly.quiz.modeLabel}
+                      emptyText={strings.noPracticeData}
+                      searchPlaceholder={common.searchTable}
+                      mode="rate"
+                    />
+                  </div>
+                )}
+              </>
+            )}
+          </section>
+
+          <section className="space-y-3">
+            <div className="space-y-1">
+              <h2 className="text-lg font-semibold tracking-tight">{strings.testsTitle}</h2>
+              <p className="text-sm text-muted-foreground">{strings.testsDescription}</p>
+            </div>
+
+            {analytics === null || analytics.submitted === 0 ? (
+              <Card>
+                <CardContent className="py-8 text-center text-sm text-muted-foreground">
+                  {strings.noData}
+                </CardContent>
+              </Card>
+            ) : (
+              <>
+                <Card>
+                  <CardContent className="flex flex-wrap items-center gap-x-8 gap-y-2 p-4">
+                    <p className="text-sm">
+                      <span className="font-medium">{common.overall}:</span>{" "}
+                      {percent(analytics.correct, analytics.total)}{" "}
+                      <span className="text-muted-foreground">
+                        ({analytics.correct}/{analytics.total})
+                      </span>
+                    </p>
+                    <p className="text-sm text-muted-foreground">
+                      {strings.submittedLabel}: {analytics.submitted}
+                    </p>
+                    {analytics.verifiable < analytics.submitted && (
+                      <p className="text-sm text-muted-foreground">
+                        {analyticsStrings.unverifiable.replace(
+                          "{count}",
+                          String(analytics.submitted - analytics.verifiable),
+                        )}
+                      </p>
+                    )}
+                  </CardContent>
+                </Card>
+
+                <div className="grid gap-6 xl:grid-cols-2">
+                  <StatTable
+                    title={strings.byTestTitle}
+                    description={strings.byTestDescription}
+                    rows={testRows}
+                    labelColumn={strings.columnTest}
+                    emptyText={strings.noData}
+                    searchPlaceholder={common.searchTests}
+                  />
+                  <StatTable
+                    title={common.byUserTitle}
+                    description={common.byUserDescription}
+                    rows={studentRows}
+                    labelColumn={common.columnStudent}
+                    emptyText={strings.noData}
+                    searchPlaceholder={common.searchStudents}
+                  />
+                </div>
+
+                {kind === "biomolecules" && biomoleculeAnalytics !== null && (
+                  <>
+                    <div className="grid gap-6 xl:grid-cols-2">
+                      <StatTable
+                        title={analyticsStrings.byTypeTitle}
+                        description={strings.byTypeDescription}
+                        rows={typeRows}
+                        labelColumn={analyticsStrings.columnType}
+                        emptyText={strings.noData}
+                        searchPlaceholder={common.searchTable}
+                      />
+                      <StatTable
+                        title={analyticsStrings.byMoleculeTitle}
+                        description={strings.byMoleculeDescription}
+                        rows={moleculeRows}
+                        labelColumn={analyticsStrings.columnMolecule}
+                        emptyText={strings.noData}
+                        searchPlaceholder={common.searchTable}
+                      />
+                    </div>
+                    <ConfusionsCard rows={biomoleculeAnalytics.confusions} />
+                  </>
+                )}
+              </>
+            )}
+          </section>
+        </div>
       )}
     </div>
   )

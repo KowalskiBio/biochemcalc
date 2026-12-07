@@ -1,7 +1,14 @@
 import { renderToStaticMarkup } from "react-dom/server"
 import { describe, expect, it } from "vitest"
 
-import { inStatisticsRange } from "@/pages/biomolecules-statistics-page"
+import {
+  activityGroupRows,
+  activityUserRows,
+  formatDuration,
+  inStatisticsRange,
+  peptidovkaGroupRows,
+  peptidovkaUserRows,
+} from "@/pages/biomolecules-statistics-page"
 import { StatisticsQuestionText } from "@/pages/statistics-page"
 
 describe("inStatisticsRange", () => {
@@ -17,6 +24,70 @@ describe("inStatisticsRange", () => {
     expect(inStatisticsRange(null, "90", now)).toBe(false)
     expect(inStatisticsRange("not-a-date", "90", now)).toBe(false)
     expect(inStatisticsRange("not-a-date", "all", now)).toBe(false)
+  })
+})
+
+describe("free-practice activity rows", () => {
+  it("keeps quiz sessions and sorts weakest success first", () => {
+    const rows = activityUserRows([
+      { userId: "u1", username: "anna", sessions: 3, answered: 10, correct: 9 },
+      { userId: "u2", username: "boris", sessions: 1, answered: 10, correct: 4 },
+    ])
+
+    expect(rows.map((row) => row.label)).toEqual(["boris", "anna"])
+    expect(rows[1]).toMatchObject({ sessions: 3, answered: 10, correct: 9 })
+  })
+
+  it("maps category/topic scope keys to teacher-facing labels", () => {
+    const rows = activityGroupRows(
+      [{ key: "aminokyseliny", sessions: 2, answered: 8, correct: 6 }],
+      () => "Aminokyseliny",
+    )
+
+    expect(rows[0]).toMatchObject({
+      key: "aminokyseliny",
+      label: "Aminokyseliny",
+      sessions: 2,
+    })
+  })
+
+  it("does not invent an attempt count or success rate for Peptidovka", () => {
+    const rows = peptidovkaUserRows([
+      { userId: "u1", username: "anna", sessions: 1, solved: 4, totalSeconds: 40 },
+      { userId: "u2", username: "boris", sessions: 2, solved: 9, totalSeconds: 90 },
+    ])
+
+    expect(rows.map((row) => row.label)).toEqual(["boris", "anna"])
+    expect(rows[0]).toEqual({
+      key: "u2",
+      label: "boris",
+      sessions: 2,
+      solved: 9,
+      totalSeconds: 90,
+    })
+    expect(rows[0]).not.toHaveProperty("answered")
+    expect(rows[0]).not.toHaveProperty("correct")
+  })
+
+  it("sorts Peptidovka modes by solved rounds, then faster time", () => {
+    const rows = peptidovkaGroupRows(
+      [
+        { key: "mistr", sessions: 1, solved: 7, totalSeconds: 80 },
+        { key: "ucen", sessions: 1, solved: 7, totalSeconds: 50 },
+      ],
+      (key) => key,
+    )
+
+    expect(rows.map((row) => row.key)).toEqual(["ucen", "mistr"])
+  })
+})
+
+describe("formatDuration", () => {
+  it("formats seconds, minutes, and hours", () => {
+    expect(formatDuration(9)).toBe("9 s")
+    expect(formatDuration(61)).toBe("1 min 1 s")
+    expect(formatDuration(3661)).toBe("1 h 1 min")
+    expect(formatDuration(-5)).toBe("0 s")
   })
 })
 

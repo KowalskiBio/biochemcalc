@@ -10,23 +10,24 @@ use crate::commands::biomolecule_reports::{
     BiomoleculeReportQuestionPayload,
 };
 use crate::commands::biomolecules::{
-    do_create_biomolecule_test, do_create_category, do_create_molecule, do_create_peptidovka_test,
-    do_create_topic, do_delete_biomolecule_test, do_delete_category, do_delete_molecule,
-    do_delete_peptidovka_test, do_delete_topic, do_list_available_biomolecule_tests,
-    do_list_available_peptidovka_tests, do_list_biomolecule_tests, do_list_data,
-    do_list_peptidovka_settings, do_list_peptidovka_tests, do_peptidovka_leaderboard,
-    do_quiz_leaderboard, do_record_peptidovka_run, do_record_quiz_result, do_record_streak_result,
-    do_reorder_categories, do_reorder_molecules, do_reorder_topics,
-    do_start_biomolecule_test_attempt, do_start_peptidovka_test_attempt, do_streak_leaderboard,
-    do_submit_biomolecule_test_attempt, do_submit_peptidovka_test_attempt, do_update_category_meta,
-    do_update_molecule, do_update_peptidovka_settings, do_update_topic_meta,
-    BiomoleculeHistoryPayload, BiomoleculeLeaderboardEntry, BiomoleculeStreakLeaderboardEntry,
-    BiomoleculeTestIdPayload, BiomoleculeTestStartResult, BiomoleculeTestStudentView,
-    BiomoleculeTestView, BiomoleculeTestsTeacherPage, CreateBiomoleculeTestPayload,
-    CreateCategoryPayload, CreateMoleculePayload, CreatePeptidovkaTestPayload, CreateTopicPayload,
-    DeleteCategoryPayload, DeleteMoleculePayload, DeleteTopicPayload, PeptidovkaLeaderboardPayload,
-    PeptidovkaSettings, PeptidovkaTestIdPayload, PeptidovkaTestStartResult,
-    PeptidovkaTestStudentView, PeptidovkaTestView, PeptidovkaTestsTeacherPage,
+    do_activity_statistics, do_create_biomolecule_test, do_create_category, do_create_molecule,
+    do_create_peptidovka_test, do_create_topic, do_delete_biomolecule_test, do_delete_category,
+    do_delete_molecule, do_delete_peptidovka_test, do_delete_topic,
+    do_list_available_biomolecule_tests, do_list_available_peptidovka_tests,
+    do_list_biomolecule_tests, do_list_data, do_list_peptidovka_settings, do_list_peptidovka_tests,
+    do_peptidovka_leaderboard, do_quiz_leaderboard, do_record_peptidovka_run,
+    do_record_quiz_result, do_record_streak_result, do_reorder_categories, do_reorder_molecules,
+    do_reorder_topics, do_start_biomolecule_test_attempt, do_start_peptidovka_test_attempt,
+    do_streak_leaderboard, do_submit_biomolecule_test_attempt, do_submit_peptidovka_test_attempt,
+    do_update_category_meta, do_update_molecule, do_update_peptidovka_settings,
+    do_update_topic_meta, ActivityStatsPayload, BiomoleculeHistoryPayload,
+    BiomoleculeLeaderboardEntry, BiomoleculeStreakLeaderboardEntry, BiomoleculeTestIdPayload,
+    BiomoleculeTestStartResult, BiomoleculeTestStudentView, BiomoleculeTestView,
+    BiomoleculeTestsTeacherPage, CreateBiomoleculeTestPayload, CreateCategoryPayload,
+    CreateMoleculePayload, CreatePeptidovkaTestPayload, CreateTopicPayload, DeleteCategoryPayload,
+    DeleteMoleculePayload, DeleteTopicPayload, PeptidovkaLeaderboardPayload, PeptidovkaSettings,
+    PeptidovkaTestIdPayload, PeptidovkaTestStartResult, PeptidovkaTestStudentView,
+    PeptidovkaTestView, PeptidovkaTestsTeacherPage, PracticeActivityStatsView,
     QuizLeaderboardPayload, RecordPeptidovkaRunPayload, RecordQuizResultPayload,
     RecordStreakResultPayload, ReorderCategoriesPayload, ReorderMoleculesPayload,
     ReorderTopicsPayload, StreakLeaderboardPayload, SubmitBiomoleculeTestAttemptPayload,
@@ -180,6 +181,14 @@ async fn leaderboard(
 ) -> Result<Json<Vec<BiomoleculeLeaderboardEntry>>, HttpError> {
     let conn = crate::util::lock_db(&state.db);
     Ok(Json(do_quiz_leaderboard(&conn, &payload)?))
+}
+
+async fn activity_statistics(
+    State(state): State<Arc<AppState>>,
+    Json(payload): Json<ActivityStatsPayload>,
+) -> Result<Json<PracticeActivityStatsView>, HttpError> {
+    let conn = crate::util::lock_db(&state.db);
+    Ok(Json(do_activity_statistics(&conn, &payload)?))
 }
 
 async fn record_streak_result(
@@ -481,6 +490,7 @@ pub fn teacher_router() -> Router<Arc<AppState>> {
         .route("/create-biomolecule-test", post(create_biomolecule_test))
         .route("/delete-biomolecule-test", post(delete_biomolecule_test))
         .route("/biomolecule-tests", post(list_biomolecule_tests))
+        .route("/activity-statistics", post(activity_statistics))
         .route("/create-peptidovka-test", post(create_peptidovka_test))
         .route("/delete-peptidovka-test", post(delete_peptidovka_test))
         .route("/peptidovka-tests", post(list_peptidovka_tests))

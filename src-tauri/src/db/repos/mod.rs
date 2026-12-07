@@ -1,3 +1,4 @@
+pub mod activity_stats_repo;
 pub mod biomolecule_history_repo;
 pub mod biomolecule_question_report_repo;
 pub mod biomolecule_quiz_repo;

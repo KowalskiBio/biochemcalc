@@ -9,6 +9,10 @@
 //! so recorded scores are only sanity-checked — and the recorded scope must
 //! reference an existing category or topic (or the all-ungrouped sentinel).
 
+use crate::db::repos::activity_stats_repo::{
+    practice_activity_stats, ActivityGroupRow, ActivityUserRow, PeptidovkaGroupRow,
+    PeptidovkaUserRow,
+};
 use crate::db::repos::biomolecule_repo::{
     BiomoleculeData, CategoryField, MoleculeRelocation, TopicField,
 };
@@ -1144,6 +1148,214 @@ pub struct BiomoleculeLeaderboardEntry {
     pub quiz_count: i64,
     /// Weighted score: hard-mode correct answers count double.
     pub points: i64,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct ActivityStatsPayload {
+    /// One of 30, 90 or 365; omitted/null means all recorded history.
+    pub days: Option<u32>,
+}
+
+#[derive(Debug, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ActivityTotalsView {
+    pub sessions: i64,
+    pub students: i64,
+    pub answered: i64,
+    pub correct: i64,
+}
+
+#[derive(Debug, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ActivityUserView {
+    pub user_id: String,
+    pub username: String,
+    pub sessions: i64,
+    pub answered: i64,
+    pub correct: i64,
+}
+
+#[derive(Debug, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ActivityGroupView {
+    pub key: String,
+    pub sessions: i64,
+    pub answered: i64,
+    pub correct: i64,
+}
+
+#[derive(Debug, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PeptidovkaTotalsView {
+    pub sessions: i64,
+    pub students: i64,
+    pub solved: i64,
+    pub total_seconds: f64,
+}
+
+#[derive(Debug, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PeptidovkaUserView {
+    pub user_id: String,
+    pub username: String,
+    pub sessions: i64,
+    pub solved: i64,
+    pub total_seconds: f64,
+}
+
+#[derive(Debug, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PeptidovkaGroupView {
+    pub key: String,
+    pub sessions: i64,
+    pub solved: i64,
+    pub total_seconds: f64,
+}
+
+#[derive(Debug, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BiomoleculePracticeStatsView {
+    #[serde(flatten)]
+    pub totals: ActivityTotalsView,
+    pub by_user: Vec<ActivityUserView>,
+    pub by_scope: Vec<ActivityGroupView>,
+    pub by_mode: Vec<ActivityGroupView>,
+}
+
+#[derive(Debug, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PeptidovkaPracticeStatsView {
+    #[serde(flatten)]
+    pub totals: PeptidovkaTotalsView,
+    pub by_user: Vec<PeptidovkaUserView>,
+    pub by_mode: Vec<PeptidovkaGroupView>,
+}
+
+#[derive(Debug, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PracticeActivityStatsView {
+    pub server_now: String,
+    pub biomolecules: BiomoleculePracticeStatsView,
+    pub peptidovka: PeptidovkaPracticeStatsView,
+}
+
+fn activity_user_view(row: ActivityUserRow) -> ActivityUserView {
+    ActivityUserView {
+        user_id: row.user_id.to_string(),
+        username: row.username,
+        sessions: row.sessions,
+        answered: row.answered,
+        correct: row.correct,
+    }
+}
+
+fn activity_group_view(row: ActivityGroupRow) -> ActivityGroupView {
+    ActivityGroupView {
+        key: row.key,
+        sessions: row.sessions,
+        answered: row.answered,
+        correct: row.correct,
+    }
+}
+
+fn peptidovka_user_view(row: PeptidovkaUserRow) -> PeptidovkaUserView {
+    PeptidovkaUserView {
+        user_id: row.user_id.to_string(),
+        username: row.username,
+        sessions: row.sessions,
+        solved: row.solved,
+        total_seconds: row.total_seconds,
+    }
+}
+
+fn peptidovka_group_view(row: PeptidovkaGroupRow) -> PeptidovkaGroupView {
+    PeptidovkaGroupView {
+        key: row.key,
+        sessions: row.sessions,
+        solved: row.solved,
+        total_seconds: row.total_seconds,
+    }
+}
+
+fn activity_totals_for(rows: &[ActivityUserRow]) -> ActivityTotalsView {
+    ActivityTotalsView {
+        sessions: rows.iter().map(|row| row.sessions).sum(),
+        students: rows.len() as i64,
+        answered: rows.iter().map(|row| row.answered).sum(),
+        correct: rows.iter().map(|row| row.correct).sum(),
+    }
+}
+
+fn peptidovka_totals_for(rows: &[PeptidovkaUserRow]) -> PeptidovkaTotalsView {
+    PeptidovkaTotalsView {
+        sessions: rows.iter().map(|row| row.sessions).sum(),
+        students: rows.len() as i64,
+        solved: rows.iter().map(|row| row.solved).sum(),
+        total_seconds: rows.iter().map(|row| row.total_seconds).sum(),
+    }
+}
+
+/// Free-practice overview for the teacher statistics page. These aggregates
+/// come from client-graded leaderboard records and are intentionally returned
+/// separately from the server-seeded test attempts; callers must not present
+/// them as verified scores.
+pub fn do_activity_statistics(
+    conn: &Connection,
+    payload: &ActivityStatsPayload,
+) -> Result<PracticeActivityStatsView, DbError> {
+    if !matches!(payload.days, None | Some(30 | 90 | 365)) {
+        return Err(DbError::Validation("Invalid statistics range".into()));
+    }
+    let now = Utc::now();
+    let since = payload
+        .days
+        .map(|days| (now - chrono::Duration::days(i64::from(days))).to_rfc3339());
+    let stats = practice_activity_stats(conn, since.as_deref())?;
+    let biomolecule_totals = activity_totals_for(&stats.biomolecules.by_user);
+    let peptidovka_totals = peptidovka_totals_for(&stats.peptidovka.by_user);
+    let biomolecule_users: Vec<ActivityUserView> = stats
+        .biomolecules
+        .by_user
+        .into_iter()
+        .map(activity_user_view)
+        .collect();
+    let peptidovka_users: Vec<PeptidovkaUserView> = stats
+        .peptidovka
+        .by_user
+        .into_iter()
+        .map(peptidovka_user_view)
+        .collect();
+
+    Ok(PracticeActivityStatsView {
+        server_now: now.to_rfc3339(),
+        biomolecules: BiomoleculePracticeStatsView {
+            totals: biomolecule_totals,
+            by_user: biomolecule_users,
+            by_scope: stats
+                .biomolecules
+                .by_scope
+                .into_iter()
+                .map(activity_group_view)
+                .collect(),
+            by_mode: stats
+                .biomolecules
+                .by_mode
+                .into_iter()
+                .map(activity_group_view)
+                .collect(),
+        },
+        peptidovka: PeptidovkaPracticeStatsView {
+            totals: peptidovka_totals,
+            by_user: peptidovka_users,
+            by_mode: stats
+                .peptidovka
+                .by_mode
+                .into_iter()
+                .map(peptidovka_group_view)
+                .collect(),
+        },
+    })
 }
 
 /// Scope sentinel for a run over "all ungrouped/no-topic categories". Topic
@@ -3759,6 +3971,66 @@ mod tests {
         assert_eq!(aminokyseliny[0].answered_count, 10);
         assert_eq!(aminokyseliny[0].quiz_count, 1);
         assert_eq!(aminokyseliny[0].points, 7);
+    }
+
+    #[test]
+    fn activity_statistics_are_separate_client_reported_aggregates() {
+        let conn = setup_conn();
+        let student = insert_student(&conn, "student");
+
+        for (category, correct, total, mode) in [
+            ("aminokyseliny", 7, 10, "easy"),
+            ("dusikate-baze", 4, 5, "hard"),
+        ] {
+            do_record_quiz_result(
+                &conn,
+                &student,
+                RecordQuizResultPayload {
+                    category_id: category.into(),
+                    correct_count: correct,
+                    total_count: total,
+                    mode: mode.into(),
+                },
+            )
+            .expect("record quiz");
+        }
+        do_record_peptidovka_run(
+            &conn,
+            &student,
+            RecordPeptidovkaRunPayload {
+                mode: "ucen".into(),
+                correct_count: 3,
+                total_seconds: 20.0,
+            },
+        )
+        .expect("record run");
+
+        let stats = do_activity_statistics(&conn, &ActivityStatsPayload { days: Some(30) })
+            .expect("activity stats");
+        assert_eq!(stats.biomolecules.totals.sessions, 2);
+        assert_eq!(stats.biomolecules.totals.students, 1);
+        assert_eq!(stats.biomolecules.totals.answered, 15);
+        assert_eq!(stats.biomolecules.totals.correct, 11);
+        assert_eq!(stats.biomolecules.by_scope.len(), 2);
+        assert_eq!(stats.peptidovka.totals.sessions, 1);
+        assert_eq!(stats.peptidovka.totals.solved, 3);
+        assert_eq!(stats.peptidovka.totals.total_seconds, 20.0);
+
+        // The wire contract must stay camelCase for the frontend client.
+        let json = serde_json::to_value(&stats).expect("serialize");
+        assert!(json.get("serverNow").is_some());
+        assert!(json["biomolecules"].get("byUser").is_some());
+        assert!(json["peptidovka"]["byUser"][0]
+            .get("totalSeconds")
+            .is_some());
+        // Peptidovka deliberately exposes no fabricated attempt total/rate.
+        assert!(json["peptidovka"].get("answered").is_none());
+        assert!(json["peptidovka"].get("correct").is_none());
+
+        assert!(matches!(
+            do_activity_statistics(&conn, &ActivityStatsPayload { days: Some(7) }),
+            Err(DbError::Validation(_))
+        ));
     }
 
     #[test]
