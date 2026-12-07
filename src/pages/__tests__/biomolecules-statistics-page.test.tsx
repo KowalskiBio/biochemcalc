@@ -13,7 +13,11 @@ const api = vi.hoisted(() => ({
 vi.mock("@/lib/biomolecules-api", () => ({ biomoleculesApi: api }))
 
 import { cs } from "@/i18n/cs"
-import { BiomoleculesStatisticsPage } from "@/pages/biomolecules-statistics-page"
+import {
+  BiomoleculesStatisticsPage,
+  exportableRange,
+  parseActivityScopeKey,
+} from "@/pages/biomolecules-statistics-page"
 import { useBiomoleculeDataStore } from "@/stores/biomolecule-data-store"
 
 const strings = cs.biomoleculeStatistics
@@ -38,8 +42,8 @@ const practice = {
       { userId: "u4", username: "Ani", sessions: 1, answered: 10, correct: 5 },
     ],
     byScope: [
-      { key: "aminokyseliny", sessions: 3, answered: 30, correct: 22 },
-      { key: "nukleove-kyseliny", sessions: 1, answered: 10, correct: 7 },
+      { key: "category:aminokyseliny", sessions: 3, answered: 30, correct: 22 },
+      { key: "topic:nukleove-kyseliny", sessions: 1, answered: 10, correct: 7 },
     ],
     byMode: [{ key: "easy", sessions: 4, answered: 40, correct: 29 }],
   },
@@ -135,5 +139,63 @@ describe("BiomoleculesStatisticsPage free practice", () => {
 
     expect(container.textContent).toContain("Žofie")
     expect(container.textContent).not.toContain("vaše.kopil")
+  })
+
+  it("keeps a category and a topic with the same slug in separate scopes", async () => {
+    useBiomoleculeDataStore.setState((state) => ({
+      topics: [...state.topics, { slug: "aminokyseliny", name: "Aminokyseliny", builtIn: true }],
+    }))
+    api.activityStatistics.mockResolvedValue({
+      ...practice,
+      biomolecules: {
+        ...practice.biomolecules,
+        byScope: [
+          { key: "category:aminokyseliny", sessions: 2, answered: 20, correct: 15 },
+          { key: "topic:aminokyseliny", sessions: 1, answered: 10, correct: 7 },
+          { key: "legacy:aminokyseliny", sessions: 1, answered: 5, correct: 3 },
+        ],
+      },
+    })
+    await act(async () => {
+      root.render(<BiomoleculesStatisticsPage />)
+    })
+    await act(async () => {})
+
+    expect(container.textContent).toContain("Aminokyseliny")
+    expect(container.textContent).toContain(`Aminokyseliny (${strings.topicScope})`)
+    expect(container.textContent).toContain(`Aminokyseliny (${strings.legacyScope})`)
+  })
+
+  it("parses typed scope keys and keeps legacy keys readable", () => {
+    expect(parseActivityScopeKey("category:aminokyseliny")).toEqual({
+      kind: "category",
+      slug: "aminokyseliny",
+    })
+    expect(parseActivityScopeKey("topic:nukleove-kyseliny")).toEqual({
+      kind: "topic",
+      slug: "nukleove-kyseliny",
+    })
+    expect(parseActivityScopeKey("all:*")).toEqual({ kind: "all", slug: "*" })
+    expect(parseActivityScopeKey("legacy:aminokyseliny")).toEqual({
+      kind: "legacy",
+      slug: "aminokyseliny",
+    })
+    expect(parseActivityScopeKey("unknown:odstraneny-slug")).toEqual({
+      kind: "unknown",
+      slug: "odstraneny-slug",
+    })
+    expect(parseActivityScopeKey("*")).toEqual({ kind: "all", slug: "*" })
+    expect(parseActivityScopeKey("aminokyseliny")).toEqual({
+      kind: "legacy",
+      slug: "aminokyseliny",
+    })
+  })
+
+  it("does not export a previously loaded range under a new selection", () => {
+    expect(exportableRange("30", "90", false, false)).toBeNull()
+    expect(exportableRange("30", null, false, false)).toBeNull()
+    expect(exportableRange("90", "90", true, false)).toBeNull()
+    expect(exportableRange("90", "90", false, true)).toBeNull()
+    expect(exportableRange("90", "90", false, false)).toBe("90")
   })
 })

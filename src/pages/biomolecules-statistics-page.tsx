@@ -63,6 +63,21 @@ const typeStrings = cs.biomolekuly.quiz.types
 type RangeKey = "30" | "90" | "365" | "all"
 type TestKind = "biomolecules" | "peptidovka"
 
+/**
+ * The range label an export may use. The selector can move while a request
+ * is in flight, so only the range of the visible, successfully loaded data is
+ * safe to export. A mismatch means the old response must not be relabelled.
+ */
+export function exportableRange(
+  selected: RangeKey,
+  loaded: RangeKey | null,
+  busy: boolean,
+  failed: boolean,
+): RangeKey | null {
+  if (busy || failed || loaded === null || loaded !== selected) return null
+  return loaded
+}
+
 /** Whether a submission belongs to the selected period. Drafts only count in "all". */
 export function inStatisticsRange(
   submittedAt: string | null,
@@ -125,6 +140,31 @@ export function activityGroupRows(
       correct: row.correct,
     }))
     .sort(byWeakness)
+}
+
+export interface ActivityScopeKey {
+  kind: "category" | "topic" | "all" | "unknown" | "legacy"
+  slug: string
+}
+
+/** Split the server's namespaced scope key; raw keys remain legacy-compatible. */
+export function parseActivityScopeKey(key: string): ActivityScopeKey {
+  if (key === "*") return { kind: "all", slug: key }
+  const separator = key.indexOf(":")
+  if (separator > 0) {
+    const kind = key.slice(0, separator)
+    const slug = key.slice(separator + 1)
+    if (
+      kind === "category" ||
+      kind === "topic" ||
+      kind === "all" ||
+      kind === "legacy" ||
+      kind === "unknown"
+    ) {
+      return { kind, slug }
+    }
+  }
+  return { kind: "legacy", slug: key }
 }
 
 function bySolved(
@@ -629,6 +669,9 @@ export function BiomoleculesStatisticsPage() {
   const [activity, setActivity] = useState<PracticeActivityStatistics | null>(null)
   const [kind, setKind] = useState<TestKind>("biomolecules")
   const [range, setRange] = useState<RangeKey>("90")
+  // The range the visible data was actually loaded for. A selector change
+  // must not export the previous response under the new range's label.
+  const [loadedRange, setLoadedRange] = useState<RangeKey | null>(null)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
   const requestId = useRef(0)
@@ -647,6 +690,7 @@ export function BiomoleculesStatisticsPage() {
       if (request !== requestId.current) return
       setPages({ biomolecules, peptidovka })
       setActivity(practice)
+      setLoadedRange(range)
     } catch (cause) {
       if (request !== requestId.current) return
       setError(extractErrorMessage(cause, common.loadError))
@@ -665,12 +709,30 @@ export function BiomoleculesStatisticsPage() {
   }, [pages])
   const scopeName = useCallback(
     (key: string) => {
-      if (key === "*") return strings.allUngroupedScope
-      const category = categories.find((candidate) => candidate.slug === key)
-      if (category) return category.name
-      const topic = topics.find((candidate) => candidate.slug === key)
-      if (topic) return `${topic.name} (${strings.topicScope})`
-      return key
+      const scope = parseActivityScopeKey(key)
+      if (scope.kind === "all") return strings.allUngroupedScope
+      if (scope.kind === "category") {
+        return categories.find((candidate) => candidate.slug === scope.slug)?.name ?? scope.slug
+      }
+      if (scope.kind === "topic") {
+        const topic = topics.find((candidate) => candidate.slug === scope.slug)
+        return topic ? `${topic.name} (${strings.topicScope})` : scope.slug
+      }
+      if (scope.kind === "unknown") {
+        return `${scope.slug} (${strings.unknownScope})`
+      }
+      // Legacy key (or a server from before typed scopes): the old row did
+      // not record its namespace. Keep the historical category-first label,
+      // but mark it so it cannot be mistaken for a typed category/topic row.
+      const category = categories.find((candidate) => candidate.slug === scope.slug)
+      let legacyName = scope.slug
+      if (category) {
+        legacyName = category.name
+      } else {
+        const topic = topics.find((candidate) => candidate.slug === scope.slug)
+        if (topic) legacyName = `${topic.name} (${strings.topicScope})`
+      }
+      return `${legacyName} (${strings.legacyScope})`
     },
     [categories, topics],
   )
@@ -712,13 +774,20 @@ export function BiomoleculesStatisticsPage() {
   const hasPractice = (practice?.sessions ?? 0) > 0
   const hasTests = (analytics?.submitted ?? 0) > 0
   const busy = loading || !loaded
+  const exportRange = exportableRange(range, loadedRange, busy, error !== null)
+  const canExport = exportRange !== null && (hasPractice || hasTests)
 
   const exportCsv = () => {
-    if (!hasPractice && !hasTests) return
+    if (!canExport || exportRange === null) return
     const rows =
       kind === "biomolecules"
-        ? biomoleculeCsv(biomoleculeAnalytics, activity?.biomolecules ?? null, range, scopeName)
-        : peptidovkaCsv(peptidovkaAnalytics, activity?.peptidovka ?? null, range)
+        ? biomoleculeCsv(
+            biomoleculeAnalytics,
+            activity?.biomolecules ?? null,
+            exportRange,
+            scopeName,
+          )
+        : peptidovkaCsv(peptidovkaAnalytics, activity?.peptidovka ?? null, exportRange)
     downloadCsvFile(
       `${sanitizeFilename(strings.filename)}-${kind === "biomolecules" ? "biomolekuly" : "peptidovka"}-statistika.csv`,
       rows,
@@ -778,7 +847,7 @@ export function BiomoleculesStatisticsPage() {
             <RefreshCw />
             {common.refresh}
           </Button>
-          <Button size="sm" onClick={exportCsv} disabled={!hasPractice && !hasTests}>
+          <Button size="sm" onClick={exportCsv} disabled={!canExport}>
             <Download />
             {common.exportCsv}
           </Button>

@@ -1125,6 +1125,10 @@ pub fn do_reorder_molecules(
 #[serde(rename_all = "camelCase")]
 pub struct RecordQuizResultPayload {
     pub category_id: String,
+    /// `"category"`, `"topic"` or `"all"`. Older clients omit it; the
+    /// server keeps their historical category-first resolution.
+    #[serde(default)]
+    pub scope_kind: Option<String>,
     pub correct_count: i64,
     pub total_count: i64,
     /// Quiz difficulty: `"easy"` or `"hard"`.
@@ -1363,6 +1367,65 @@ pub fn do_activity_statistics(
 /// runs; the per-category board only matches the exact slug.
 const ALL_UNGROUPED_SCOPE: &str = "*";
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum QuizScopeKind {
+    Category,
+    Topic,
+    All,
+}
+
+impl QuizScopeKind {
+    fn parse(raw: Option<&str>) -> Result<Option<Self>, DbError> {
+        let Some(raw) = raw else {
+            return Ok(None);
+        };
+        match raw.trim() {
+            "category" => Ok(Some(Self::Category)),
+            "topic" => Ok(Some(Self::Topic)),
+            "all" => Ok(Some(Self::All)),
+            _ => Err(DbError::Validation("Invalid quiz scope".into())),
+        }
+    }
+
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Category => "category",
+            Self::Topic => "topic",
+            Self::All => "all",
+        }
+    }
+}
+
+fn resolve_quiz_scope(
+    conn: &Connection,
+    scope: &str,
+    requested: Option<QuizScopeKind>,
+) -> Result<QuizScopeKind, DbError> {
+    if scope == ALL_UNGROUPED_SCOPE {
+        return match requested {
+            // `*` is unambiguous even for a client that predates scope kinds.
+            None | Some(QuizScopeKind::All) => Ok(QuizScopeKind::All),
+            Some(_) => Err(DbError::Validation(format!("Invalid category: {scope}"))),
+        };
+    }
+    if !is_valid_slug(scope) {
+        return Err(DbError::Validation(format!("Invalid category: {scope}")));
+    }
+
+    let category_exists = BiomoleculeRepo::category_exists(conn, scope)?;
+    let topic_exists = BiomoleculeRepo::topic_exists(conn, scope)?;
+    match requested {
+        Some(QuizScopeKind::Category) if category_exists => Ok(QuizScopeKind::Category),
+        Some(QuizScopeKind::Topic) if topic_exists => Ok(QuizScopeKind::Topic),
+        // Compatibility for clients built before scope kinds existed. This is
+        // the historical category-first behavior; rows already stored without
+        // a kind remain ambiguous and are not retroactively guessed.
+        None if category_exists => Ok(QuizScopeKind::Category),
+        None if topic_exists => Ok(QuizScopeKind::Topic),
+        Some(_) | None => Err(DbError::Validation(format!("Invalid category: {scope}"))),
+    }
+}
+
 /// Store the score of one finished quiz for the acting user. The quiz is
 /// graded client-side, so this can only sanity-check the numbers — and the
 /// scope must be an existing category slug, an existing topic slug, or the
@@ -1373,18 +1436,8 @@ pub fn do_record_quiz_result(
     payload: RecordQuizResultPayload,
 ) -> Result<(), DbError> {
     let category_id = payload.category_id.trim();
-    let scope_valid = if category_id == ALL_UNGROUPED_SCOPE {
-        true
-    } else {
-        is_valid_slug(category_id)
-            && (BiomoleculeRepo::category_exists(conn, category_id)?
-                || BiomoleculeRepo::topic_exists(conn, category_id)?)
-    };
-    if !scope_valid {
-        return Err(DbError::Validation(format!(
-            "Invalid category: {category_id}"
-        )));
-    }
+    let requested_kind = QuizScopeKind::parse(payload.scope_kind.as_deref())?;
+    let scope_kind = resolve_quiz_scope(conn, category_id, requested_kind)?;
     if !(1..=MAX_QUIZ_QUESTIONS).contains(&payload.total_count)
         || !(0..=payload.total_count).contains(&payload.correct_count)
     {
@@ -1394,10 +1447,11 @@ pub fn do_record_quiz_result(
     if mode != "easy" && mode != "hard" {
         return Err(DbError::Validation(format!("Invalid mode: {mode}")));
     }
-    BiomoleculeQuizRepo::insert(
+    BiomoleculeQuizRepo::insert_with_scope(
         conn,
         user_id,
         category_id,
+        Some(scope_kind.as_str()),
         payload.correct_count,
         payload.total_count,
         mode,
@@ -3871,6 +3925,7 @@ mod tests {
                 &student,
                 RecordQuizResultPayload {
                     category_id: category.into(),
+                    scope_kind: None,
                     correct_count: correct,
                     total_count: total,
                     mode: "easy".into(),
@@ -3906,6 +3961,7 @@ mod tests {
                 &student,
                 RecordQuizResultPayload {
                     category_id: category.into(),
+                    scope_kind: None,
                     correct_count: 5,
                     total_count: 5,
                     mode: "easy".into(),
@@ -3926,6 +3982,120 @@ mod tests {
     }
 
     #[test]
+    fn activity_statistics_keep_same_slug_category_and_topic_scopes_apart() {
+        let conn = setup_conn();
+        let student = insert_student(&conn, "student");
+        let record = |scope: &str, scope_kind: &str, correct, total| {
+            do_record_quiz_result(
+                &conn,
+                &student,
+                RecordQuizResultPayload {
+                    category_id: scope.into(),
+                    scope_kind: Some(scope_kind.into()),
+                    correct_count: correct,
+                    total_count: total,
+                    mode: "easy".into(),
+                },
+            )
+            .expect("record quiz");
+        };
+
+        record("aminokyseliny", "category", 7, 10);
+        record("aminokyseliny", "topic", 4, 5);
+        record("*", "all", 1, 1);
+
+        let stats = do_activity_statistics(&conn, &ActivityStatsPayload { days: Some(30) })
+            .expect("activity stats");
+        assert_eq!(stats.biomolecules.totals.sessions, 3);
+        assert_eq!(stats.biomolecules.by_scope.len(), 3);
+        assert!(stats
+            .biomolecules
+            .by_scope
+            .iter()
+            .any(|row| row.key == "category:aminokyseliny" && row.answered == 10));
+        assert!(stats
+            .biomolecules
+            .by_scope
+            .iter()
+            .any(|row| row.key == "topic:aminokyseliny" && row.answered == 5));
+        assert!(stats
+            .biomolecules
+            .by_scope
+            .iter()
+            .any(|row| row.key == "all:*" && row.answered == 1));
+
+        assert!(matches!(
+            do_record_quiz_result(
+                &conn,
+                &student,
+                RecordQuizResultPayload {
+                    category_id: "aminokyseliny".into(),
+                    scope_kind: Some("all".into()),
+                    correct_count: 1,
+                    total_count: 1,
+                    mode: "easy".into(),
+                },
+            ),
+            Err(DbError::Validation(_))
+        ));
+
+        // Clients built before scope kinds keep the historical category-first
+        // resolution, including for a slug shared by both namespaces.
+        do_record_quiz_result(
+            &conn,
+            &student,
+            RecordQuizResultPayload {
+                category_id: "aminokyseliny".into(),
+                scope_kind: None,
+                correct_count: 2,
+                total_count: 3,
+                mode: "easy".into(),
+            },
+        )
+        .expect("legacy client result");
+        // A slug that only resolves as a topic still falls through to topic.
+        do_record_quiz_result(
+            &conn,
+            &student,
+            RecordQuizResultPayload {
+                category_id: "nukleove-kyseliny".into(),
+                scope_kind: None,
+                correct_count: 1,
+                total_count: 2,
+                mode: "easy".into(),
+            },
+        )
+        .expect("legacy topic result");
+        let stats = do_activity_statistics(&conn, &ActivityStatsPayload { days: Some(30) })
+            .expect("activity stats with legacy clients");
+        assert!(stats
+            .biomolecules
+            .by_scope
+            .iter()
+            .any(|row| row.key == "category:aminokyseliny" && row.answered == 13));
+        assert!(stats
+            .biomolecules
+            .by_scope
+            .iter()
+            .any(|row| row.key == "topic:nukleove-kyseliny" && row.answered == 2));
+
+        assert!(matches!(
+            do_record_quiz_result(
+                &conn,
+                &student,
+                RecordQuizResultPayload {
+                    category_id: "aminokyseliny".into(),
+                    scope_kind: Some(String::new()),
+                    correct_count: 1,
+                    total_count: 1,
+                    mode: "easy".into(),
+                },
+            ),
+            Err(DbError::Validation(_))
+        ));
+    }
+
+    #[test]
     fn leaderboard_sums_all_scopes_and_category_filter_excludes_them() {
         let conn = setup_conn();
         let student = insert_student(&conn, "student");
@@ -3935,6 +4105,7 @@ mod tests {
                 &student,
                 RecordQuizResultPayload {
                     category_id: category.into(),
+                    scope_kind: None,
                     correct_count: correct,
                     total_count: total,
                     mode: mode.into(),
@@ -3987,6 +4158,7 @@ mod tests {
                 &student,
                 RecordQuizResultPayload {
                     category_id: category.into(),
+                    scope_kind: None,
                     correct_count: correct,
                     total_count: total,
                     mode: mode.into(),

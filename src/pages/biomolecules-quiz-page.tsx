@@ -25,7 +25,12 @@ import { Slider } from "@/components/ui/slider"
 import { StructureView } from "@/components/ui/structure-view"
 import { cs } from "@/i18n/cs"
 import { biomoleculeReportsApi, snapshotOfQuestion } from "@/lib/biomolecule-reports-api"
-import { type Biomolecule, biomoleculesApi, type PeptidovkaMode } from "@/lib/biomolecules-api"
+import {
+  type Biomolecule,
+  type BiomoleculeQuizScopeKind,
+  biomoleculesApi,
+  type PeptidovkaMode,
+} from "@/lib/biomolecules-api"
 import {
   appendResponseHistory,
   loadResponseHistory,
@@ -862,6 +867,7 @@ export function BiomoleculesQuizPage() {
   const [activeQuiz, setActiveQuiz] = useState<{
     slug: string
     scope: string
+    scopeKind: BiomoleculeQuizScopeKind
     config: CategoryQuizConfig
     mode: QuizMode
   } | null>(null)
@@ -1022,6 +1028,13 @@ export function BiomoleculesQuizPage() {
     if (!config) return
     retryStartedRef.current = true
     const seed = Date.now()
+    const scope = retryEntry.scope ?? retryEntry.categorySlug
+    const scopeKind: BiomoleculeQuizScopeKind =
+      retryEntry.categorySlug === ALL_CATEGORIES_VALUE
+        ? scope === ALL_CATEGORIES_VALUE
+          ? "all"
+          : "topic"
+        : "category"
     dispatch({
       type: "restart",
       questions: questions.map((question, index) => ({ ...question, uid: `${seed}-${index}` })),
@@ -1030,7 +1043,8 @@ export function BiomoleculesQuizPage() {
     setMode(retryEntry.mode)
     setActiveQuiz({
       slug: retryEntry.categorySlug,
-      scope: retryEntry.scope ?? retryEntry.categorySlug,
+      scope,
+      scopeKind,
       config,
       mode: retryEntry.mode,
     })
@@ -1061,12 +1075,15 @@ export function BiomoleculesQuizPage() {
     if (questions.length === 0) return
     setIsReportDialogOpen(false)
     dispatch({ type: "restart", questions })
+    const allCategories = slug === ALL_CATEGORIES_VALUE
     setActiveQuiz({
       slug,
       // Topic-wide runs score under the topic slug ("*" when the pool spans
       // ungrouped categories); category runs under their own slug. Every run
-      // counts in the overall leaderboard.
-      scope: slug === ALL_CATEGORIES_VALUE ? (topicSlug ?? "*") : slug,
+      // counts in the overall leaderboard. The kind keeps a category and a
+      // topic with the same slug as separate statistics scopes.
+      scope: allCategories ? (topicSlug ?? "*") : slug,
+      scopeKind: allCategories ? (topicSlug === null ? "all" : "topic") : "category",
       config: entry.config,
       mode,
     })
@@ -1116,6 +1133,7 @@ export function BiomoleculesQuizPage() {
     biomoleculesApi
       .recordQuizResult({
         categoryId: activeQuiz.scope,
+        scopeKind: activeQuiz.scopeKind,
         correctCount: correct,
         totalCount: session.questions.length,
         mode: activeQuiz.mode,

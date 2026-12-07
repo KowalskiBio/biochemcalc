@@ -169,6 +169,48 @@ fn group_rows(
     Ok(rows)
 }
 
+/// Biomolekuly categories and topics have independent slug namespaces and may
+/// intentionally share a slug (`aminokyseliny`, `sacharidy`). New rows carry
+/// `scope_kind`; historical rows never guess whether their slug meant the
+/// category or the topic. They stay in a separate `legacy:` bucket, so a new
+/// category run cannot merge with an old ambiguous row. A legacy slug that no
+/// longer resolves to either namespace is reported as `unknown:`.
+fn biomolecule_scope_rows(
+    conn: &Connection,
+    since: Option<&str>,
+) -> Result<Vec<ActivityGroupRow>, DbError> {
+    let filter = date_filter(since);
+    let sql = format!(
+        "SELECT CASE
+                    WHEN r.scope_kind = 'category' THEN 'category:' || r.category_id
+                    WHEN r.scope_kind = 'topic' THEN 'topic:' || r.category_id
+                    WHEN r.scope_kind = 'all' THEN 'all:' || r.category_id
+                    WHEN r.scope_kind IS NULL AND r.category_id = '*' THEN 'all:*'
+                    WHEN r.scope_kind IS NULL
+                         AND (c.slug IS NOT NULL OR t.slug IS NOT NULL)
+                        THEN 'legacy:' || r.category_id
+                    ELSE 'unknown:' || r.category_id
+                END AS group_key,
+                COUNT(*) AS sessions,
+                COALESCE(SUM(r.total_count), 0) AS answered,
+                COALESCE(SUM(r.correct_count), 0) AS correct
+         FROM biomolecule_quiz_results r
+         LEFT JOIN biomolecule_categories c ON c.slug = r.category_id
+         LEFT JOIN biomolecule_topics t ON t.slug = r.category_id
+         {filter}
+         GROUP BY group_key"
+    );
+    let mut stmt = conn.prepare(&sql)?;
+    let rows = if let Some(since) = since {
+        stmt.query_map(params![since], map_group)?
+            .collect::<rusqlite::Result<Vec<_>>>()?
+    } else {
+        stmt.query_map([], map_group)?
+            .collect::<rusqlite::Result<Vec<_>>>()?
+    };
+    Ok(rows)
+}
+
 /// Peptidovka stores only how many rounds were solved, not how many attempts
 /// the run took. A run can end on a failed/expired round, but can also finish
 /// by exhausting its pool, so the number of failed attempts is unknowable.
@@ -237,14 +279,7 @@ pub fn practice_activity_stats(
             "r.correct_count",
             since,
         )?,
-        by_scope: group_rows(
-            conn,
-            "biomolecule_quiz_results",
-            "r.category_id",
-            "r.total_count",
-            "r.correct_count",
-            since,
-        )?,
+        by_scope: biomolecule_scope_rows(conn, since)?,
         by_mode: group_rows(
             conn,
             "biomolecule_quiz_results",
@@ -334,6 +369,82 @@ mod tests {
         assert_eq!(window.biomolecules.by_user[0].username, "anna");
         assert_eq!(window.biomolecules.by_scope.len(), 2);
         assert_eq!(window.biomolecules.by_mode.len(), 2);
+    }
+
+    #[test]
+    fn scope_stats_keep_category_and_topic_slugs_apart() {
+        let conn = setup_conn();
+        let student = insert_user(&conn, "collision");
+
+        // `aminokyseliny` is both a built-in category and a built-in topic.
+        BiomoleculeQuizRepo::insert_with_scope(
+            &conn,
+            &student,
+            "aminokyseliny",
+            Some("category"),
+            8,
+            10,
+            "easy",
+        )
+        .expect("category quiz");
+        BiomoleculeQuizRepo::insert_with_scope(
+            &conn,
+            &student,
+            "aminokyseliny",
+            Some("topic"),
+            4,
+            5,
+            "hard",
+        )
+        .expect("topic quiz");
+        BiomoleculeQuizRepo::insert_with_scope(&conn, &student, "*", Some("all"), 1, 2, "easy")
+            .expect("all-ungrouped quiz");
+        // Rows written before v70 have no scope kind. Even when their slug
+        // matches a category today, they stay in the ambiguous legacy bucket.
+        BiomoleculeQuizRepo::insert(&conn, &student, "aminokyseliny", 3, 4, "easy")
+            .expect("legacy quiz");
+        BiomoleculeQuizRepo::insert(&conn, &student, "odstraneny-slug", 1, 1, "hard")
+            .expect("unknown legacy quiz");
+
+        let stats = practice_activity_stats(&conn, None).expect("stats");
+        assert_eq!(stats.biomolecules.by_scope.len(), 5);
+        let category = stats
+            .biomolecules
+            .by_scope
+            .iter()
+            .find(|row| row.key == "category:aminokyseliny")
+            .expect("category scope");
+        assert_eq!(
+            (category.sessions, category.answered, category.correct),
+            (1, 10, 8)
+        );
+        let topic = stats
+            .biomolecules
+            .by_scope
+            .iter()
+            .find(|row| row.key == "topic:aminokyseliny")
+            .expect("topic scope");
+        assert_eq!((topic.sessions, topic.answered, topic.correct), (1, 5, 4));
+        assert!(stats
+            .biomolecules
+            .by_scope
+            .iter()
+            .any(|row| row.key == "all:*"));
+        let legacy = stats
+            .biomolecules
+            .by_scope
+            .iter()
+            .find(|row| row.key == "legacy:aminokyseliny")
+            .expect("legacy scope stays ambiguous");
+        assert_eq!(
+            (legacy.sessions, legacy.answered, legacy.correct),
+            (1, 4, 3)
+        );
+        assert!(stats
+            .biomolecules
+            .by_scope
+            .iter()
+            .any(|row| row.key == "unknown:odstraneny-slug"));
     }
 
     #[test]

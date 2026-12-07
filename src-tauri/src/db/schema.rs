@@ -3,7 +3,7 @@ use uuid::Uuid;
 
 /// Schema version — bumped for every migration to keep them idempotent.
 #[allow(dead_code)]
-const CURRENT_USER_VERSION: u32 = 69;
+const CURRENT_USER_VERSION: u32 = 70;
 
 /// Run all migrations. Idempotent — safe to call on every startup.
 pub fn run_migrations(conn: &Connection) -> Result<(), rusqlite::Error> {
@@ -352,6 +352,11 @@ pub fn run_migrations(conn: &Connection) -> Result<(), rusqlite::Error> {
     if user_version < 69 {
         apply_migration_v69(conn)?;
         conn.pragma_update(None, "user_version", "69")?;
+    }
+
+    if user_version < 70 {
+        apply_migration_v70(conn)?;
+        conn.pragma_update(None, "user_version", "70")?;
     }
 
     Ok(())
@@ -2760,6 +2765,27 @@ fn apply_migration_v69(conn: &Connection) -> Result<(), rusqlite::Error> {
     {
         conn.execute_batch(
             "ALTER TABLE templates ADD COLUMN explanation_text TEXT NOT NULL DEFAULT '';",
+        )?;
+    }
+    Ok(())
+}
+
+/// Records whether a quiz result's slug named a category, a topic, or the
+/// all-ungrouped sentinel. These namespaces are intentionally allowed to
+/// overlap (the built-in `aminokyseliny` category and topic share a slug), so
+/// the slug alone cannot identify the scope of a historical or new row.
+///
+/// Existing rows keep NULL: their original kind cannot be recovered. New
+/// clients send it explicitly; aggregation keeps legacy slugs in a separate
+/// ambiguous bucket instead of inventing a category or topic namespace.
+fn apply_migration_v70(conn: &Connection) -> Result<(), rusqlite::Error> {
+    if table_exists(conn, "biomolecule_quiz_results")?
+        && !table_has_column(conn, "biomolecule_quiz_results", "scope_kind")?
+    {
+        conn.execute_batch(
+            "ALTER TABLE biomolecule_quiz_results
+                 ADD COLUMN scope_kind TEXT
+                 CHECK (scope_kind IS NULL OR scope_kind IN ('category','topic','all'));",
         )?;
     }
     Ok(())
@@ -5447,5 +5473,55 @@ mod tests {
             })
             .expect("text after replay");
         assert_eq!(kept, "Teacher text");
+    }
+
+    /// v70 records the quiz scope namespace without inventing one for rows
+    /// written before the column existed. Category and topic slugs may be
+    /// equal, so a historical slug alone cannot disambiguate them.
+    #[test]
+    fn v70_adds_scope_kind_and_keeps_legacy_rows_ambiguous() {
+        let fresh = Connection::open_in_memory().expect("in-memory db");
+        run_migrations(&fresh).expect("fresh migrations");
+        assert_eq!(user_version(&fresh), CURRENT_USER_VERSION);
+        assert!(
+            table_has_column(&fresh, "biomolecule_quiz_results", "scope_kind")
+                .expect("fresh scope column")
+        );
+
+        let conn = Connection::open_in_memory().expect("in-memory db");
+        conn.execute_batch(
+            "CREATE TABLE biomolecule_quiz_results (
+                 id BLOB PRIMARY KEY NOT NULL,
+                 category_id TEXT NOT NULL
+             );
+             INSERT INTO biomolecule_quiz_results (id, category_id)
+             VALUES (randomblob(16), 'aminokyseliny');",
+        )
+        .expect("pre-v70 quiz results");
+
+        apply_migration_v70(&conn).expect("v70");
+        let legacy: Option<String> = conn
+            .query_row(
+                "SELECT scope_kind FROM biomolecule_quiz_results",
+                [],
+                |row| row.get(0),
+            )
+            .expect("legacy row");
+        assert_eq!(legacy, None);
+
+        apply_migration_v70(&conn).expect("v70 replay");
+        conn.execute(
+            "UPDATE biomolecule_quiz_results SET scope_kind = 'topic'",
+            [],
+        )
+        .expect("typed scope");
+        assert!(
+            conn.execute(
+                "UPDATE biomolecule_quiz_results SET scope_kind = 'invalid'",
+                [],
+            )
+            .is_err(),
+            "scope kind must stay within the known namespaces"
+        );
     }
 }

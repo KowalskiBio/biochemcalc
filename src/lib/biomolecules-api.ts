@@ -132,7 +132,10 @@ export interface PeptidovkaActivityGroupStat {
 
 export interface BiomoleculePracticeStats extends ActivityTotals {
   byUser: ActivityUserStat[]
-  /** Category/topic scope slug, or `*` for all ungrouped categories. */
+  /**
+   * Namespaced scope key: `category:<slug>`, `topic:<slug>`, `all:*`,
+   * `legacy:<slug>` (pre-v70 rows), or `unknown:<slug>`.
+   */
   byScope: ActivityGroupStat[]
   byMode: ActivityGroupStat[]
 }
@@ -402,6 +405,9 @@ export interface BiomoleculeStreakLeaderboardEntry {
   secondsPerAnswer: number
 }
 
+/** Which slug namespace a free-practice quiz scope belongs to. */
+export type BiomoleculeQuizScopeKind = "category" | "topic" | "all"
+
 /** `/api/biomolecules/*` – the molecule library, its management, and the leaderboard. */
 export const biomoleculesApi = {
   /** Any logged-in user: the full category + molecule dataset. */
@@ -527,6 +533,8 @@ export const biomoleculesApi = {
   /** Store the score of a finished quiz (needs Biomolekuly access). */
   recordQuizResult: (args: {
     categoryId: string
+    /** Required to keep category/topic slugs that coincide distinct. */
+    scopeKind: BiomoleculeQuizScopeKind
     correctCount: number
     totalCount: number
     /** Played difficulty: `"easy"` or `"hard"` – hard answers score double. */

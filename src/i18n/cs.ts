@@ -2032,6 +2032,8 @@ export const cs = {
     columnTest: "Test",
     allUngroupedScope: "Všechny nezařazené kategorie",
     topicScope: "téma",
+    legacyScope: "historický záznam",
+    unknownScope: "neznámý rozsah",
     noPracticeData: "Pro zvolené období zatím není žádné volné procvičování.",
     noData: "Pro zvolené období zatím nejsou žádné odevzdané testy.",
   },
