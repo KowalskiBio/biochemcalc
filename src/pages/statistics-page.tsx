@@ -1,5 +1,5 @@
 import { BarChart3, Download, RefreshCw } from "lucide-react"
-import { useCallback, useEffect, useMemo, useState } from "react"
+import { type ReactNode, useCallback, useEffect, useMemo, useState } from "react"
 
 import { Button } from "@/components/ui/button"
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card"
@@ -22,9 +22,10 @@ import {
 } from "@/components/ui/table"
 import { cs } from "@/i18n/cs"
 import { downloadCsvFile, percent } from "@/lib/analytics/biomolecule-analytics"
-import { topicsApi } from "@/lib/api"
+import { constantsApi, topicsApi } from "@/lib/api"
 import { extractErrorMessage } from "@/lib/http"
 import { type AttemptStatRow, type AttemptStats, practiceStatsApi } from "@/lib/practice-stats-api"
+import { QuestionTextRenderer } from "@/lib/render-question-text"
 import { stripRichMarkup } from "@/lib/rich-text"
 import { sanitizeFilename } from "@/lib/utils"
 
@@ -41,18 +42,36 @@ function byWeakness(a: AttemptStatRow, b: AttemptStatRow): number {
   return rate(a) - rate(b) || b.answered - a.answered || a.label.localeCompare(b.label)
 }
 
+/** Authored question text with chemical notation, placeholders and targets rendered. */
+export function StatisticsQuestionText({
+  text,
+  constants,
+}: {
+  text: string
+  constants: Record<string, number>
+}) {
+  return (
+    <div className="[&_p]:!my-0">
+      <QuestionTextRenderer text={text} variables={[]} constants={constants} />
+    </div>
+  )
+}
+
 function StatTable({
   title,
   description,
   rows,
   labelColumn,
   emptyText,
+  renderLabel,
 }: {
   title: string
   description: string
   rows: AttemptStatRow[]
   labelColumn: string
   emptyText: string
+  /** Rich rendering for label columns that contain authored markup. */
+  renderLabel?: (label: string) => ReactNode
 }) {
   return (
     <Card>
@@ -76,7 +95,9 @@ function StatTable({
             <TableBody>
               {rows.map((row) => (
                 <TableRow key={row.key}>
-                  <TableCell className="max-w-[28rem]">{row.label}</TableCell>
+                  <TableCell className="max-w-[28rem]">
+                    {renderLabel ? renderLabel(row.label) : row.label}
+                  </TableCell>
                   <TableCell className="text-right tabular-nums">{row.answered}</TableCell>
                   <TableCell className="text-right tabular-nums">{row.correct}</TableCell>
                   <TableCell className="text-right tabular-nums">
@@ -98,6 +119,7 @@ export function StatisticsPage() {
   const [topics, setTopics] = useState<{ id: string; name: string }[]>([])
   const [topicId, setTopicId] = useState<string>("all")
   const [range, setRange] = useState<RangeKey>("90")
+  const [constants, setConstants] = useState<Record<string, number>>({})
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
 
@@ -106,6 +128,26 @@ export function StatisticsPage() {
       .list()
       .then((loaded) => setTopics(loaded.map((topic) => ({ id: topic.id, name: topic.name }))))
       .catch(() => setTopics([]))
+  }, [])
+
+  useEffect(() => {
+    let cancelled = false
+    constantsApi
+      .list()
+      .then((allConstants) => {
+        if (cancelled) return
+        const map: Record<string, number> = {}
+        for (const constant of allConstants) {
+          map[constant.symbol] = constant.value
+        }
+        setConstants(map)
+      })
+      .catch(() => {
+        if (!cancelled) setConstants({})
+      })
+    return () => {
+      cancelled = true
+    }
   }, [])
 
   const load = useCallback(async () => {
@@ -133,8 +175,13 @@ export function StatisticsPage() {
   const byTemplate = useMemo(
     () =>
       [...(stats?.byTemplate ?? [])]
-        .map((row) => ({ ...row, label: stripRichMarkup(row.label) }))
-        .sort(byWeakness),
+        .map((row) => ({ ...row, plainLabel: stripRichMarkup(row.label) }))
+        .sort(
+          (a, b) =>
+            rate(a) - rate(b) ||
+            b.answered - a.answered ||
+            a.plainLabel.localeCompare(b.plainLabel),
+        ),
     [stats],
   )
   const byUser = useMemo(() => [...(stats?.byUser ?? [])].sort(byWeakness), [stats])
@@ -162,7 +209,7 @@ export function StatisticsPage() {
       [],
       [strings.byTemplateTitle, strings.columnAnswered, strings.columnCorrect, strings.columnRate],
       ...byTemplate.map((row) => [
-        row.label,
+        row.plainLabel,
         row.answered,
         row.correct,
         percent(row.correct, row.answered),
@@ -292,6 +339,7 @@ export function StatisticsPage() {
             rows={byTemplate}
             labelColumn={strings.columnQuestion}
             emptyText={strings.noData}
+            renderLabel={(label) => <StatisticsQuestionText text={label} constants={constants} />}
           />
         </>
       )}
