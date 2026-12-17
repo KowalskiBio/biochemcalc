@@ -357,6 +357,13 @@ export const cs = {
       many: "{count} aminokyselin",
     },
     structureLabel: "Struktura peptidu k rozpoznání",
+    export: {
+      action: "Exportovat",
+      exporting: "Exportuji…",
+      svg: "SVG (vektor)",
+      png: "PNG (vysoké rozlišení)",
+      error: "Strukturu se nepodařilo exportovat.",
+    },
     answerLabel: "Složení peptidu",
     answerPlaceholder: "např. MKY",
     answerHint: "Pište jednopísmenné kódy v pořadí od N-konce k C-konci.",

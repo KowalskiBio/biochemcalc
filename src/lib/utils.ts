@@ -224,12 +224,11 @@ export function isAtomPlaceholder(placeholder: string): boolean {
 }
 
 /**
- * Trigger a browser download of a text file by creating a temporary Blob
- * URL and clicking a synthetic `<a>` element. Works in both Tauri (no-op
- * if the webview has no download handler) and regular browser contexts.
+ * Trigger a browser download of a Blob by creating a temporary object URL
+ * and clicking a synthetic `<a>` element. Works in both Tauri (no-op if the
+ * webview has no download handler) and regular browser contexts.
  */
-export function downloadTextFile(filename: string, content: string): void {
-  const blob = new Blob([content], { type: "text/plain;charset=utf-8" })
+export function downloadBlob(filename: string, blob: Blob): void {
   const url = URL.createObjectURL(blob)
   const link = document.createElement("a")
   link.href = url
@@ -238,6 +237,11 @@ export function downloadTextFile(filename: string, content: string): void {
   link.click()
   document.body.removeChild(link)
   URL.revokeObjectURL(url)
+}
+
+/** Download a UTF-8 text file. */
+export function downloadTextFile(filename: string, content: string): void {
+  downloadBlob(filename, new Blob([content], { type: "text/plain;charset=utf-8" }))
 }
 
 /**
