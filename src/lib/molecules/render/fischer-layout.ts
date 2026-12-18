@@ -17,32 +17,48 @@
 // stereocenters as plain crossings (no carbon letter), OH / HO labels
 // following the left-flip idiom.
 
-import { ATOM_COLOR_NEUTRAL, ATOM_COLOR_OXYGEN } from "@/lib/molecules/render/atom-palette"
+import {
+  ATOM_COLOR_NEUTRAL,
+  ATOM_COLOR_OXYGEN,
+  ATOM_COLOR_PHOSPHORUS,
+} from "@/lib/molecules/render/atom-palette"
 import type { DrawingElement, ProjectionDrawing } from "@/lib/molecules/render/projection"
 import type { MolBondSnapshot } from "@/lib/molecules/render/rdkit-engine"
 import { comparePriorities, type GraphSnapshot } from "@/lib/molecules/render/recognize"
+
+/** Canonical condensed label for a terminal carbon of the drawn chain. */
+export type FischerTerminalLabel = "CHO" | "CH2OH" | "CH2OPO3"
+
+/** Protonation state of a phosphate monoester group attached to the chain. */
+export interface FischerPhosphate {
+  /** 0 for –OPO(OH)2, −1 for –OPO2(OH)−, −2 for –OPO3²⁻. */
+  charge: 0 | -1 | -2
+}
 
 /** One stereocenter on the drawn spine, top→bottom order. */
 export interface FischerChainCenter {
   atomIdx: number
   ohAtomIdx?: number
   ohSide: "left" | "right"
+  /** Present when this center's side group is –OPO3 instead of –OH. */
+  phosphate?: FischerPhosphate
 }
 
 export type FischerSpineSlot =
   | {
       kind: "label"
-      text: "CHO" | "CH2OH"
+      text: FischerTerminalLabel
       carbonAtomIdx?: number
       oxygenAtomIdx?: number
+      phosphate?: FischerPhosphate
     }
   | { kind: "carbonyl"; carbonAtomIdx?: number; oxygenAtomIdx?: number }
   | { kind: "center"; center: FischerChainCenter }
 
 export interface FischerRecognition {
   ketone: boolean
-  topLabel: "CHO" | "CH2OH"
-  bottomLabel: "CH2OH"
+  topLabel: FischerTerminalLabel
+  bottomLabel: "CH2OH" | "CH2OPO3"
   centers: FischerChainCenter[]
   /** Full spine content in drawn order, terminals included. */
   slots: FischerSpineSlot[]
@@ -97,6 +113,174 @@ function hydroxylOf(snapshot: GraphSnapshot, atom: number): number | undefined {
   return neighboursOf(snapshot, atom).find((neighbour) => isOxygenOH(snapshot, neighbour))
 }
 
+/** A phosphate monoester group attached through one bridging oxygen to carbon. */
+interface PhosphateGroup {
+  phosphorus: number
+  bridgeOxygen: number
+  carbon: number
+  /** P plus its four oxygens – every atom the group contributes to coverage. */
+  atoms: number[]
+  charge: 0 | -1 | -2
+}
+
+interface PhosphateScan {
+  /** Bridge O id → its validated phosphate group. */
+  byBridgeOxygen: Map<number, PhosphateGroup>
+  /** Number of non-hydrogen atoms (C, O and phosphate P included). */
+  heavyTotal: number
+}
+
+/**
+ * Validate the only phosphorus chemistry the Fischer pass understands:
+ * unbranched sugar phosphate MONOESTERS. A group must be a P with four O
+ * neighbours, exactly one P=O, exactly two terminal P–O(H) / P–O⁻ ends and
+ * exactly one P–O–C bridge. Diesters, pyrophosphates, phosphonates, P–N/S and
+ * any other phosphorus topology reject the whole molecule – fail closed.
+ */
+function scanPhosphates(snapshot: GraphSnapshot, ringMembers: Set<number>): PhosphateScan | null {
+  const byBridgeOxygen = new Map<number, PhosphateGroup>()
+  let heavyTotal = 0
+
+  for (const atom of snapshot.atoms.values()) {
+    if (atom.element === "H") {
+      continue
+    }
+    heavyTotal += 1
+    if (atom.element === "C" || atom.element === "O") {
+      continue
+    }
+    if (atom.element !== "P" || atom.isAromatic || ringMembers.has(atom.vertexId)) {
+      return null
+    }
+
+    const phosphorus = atom.vertexId
+    const neighbours = neighboursOf(snapshot, phosphorus)
+    if (
+      neighbours.length !== 4 ||
+      neighbours.some((neighbour) => elementOf(snapshot, neighbour) !== "O")
+    ) {
+      return null
+    }
+
+    let doubleOxygens = 0
+    let bridgeOxygen: number | undefined
+    let bridgeCarbon: number | undefined
+    const terminalOxygens: number[] = []
+    const groupOxygens: number[] = []
+
+    for (const oxygen of neighbours) {
+      const weight = snapshot.bondWeightOf(phosphorus, oxygen)
+      const oxygenHeavy = neighboursOf(snapshot, oxygen).filter(
+        (neighbour) => elementOf(snapshot, neighbour) !== "H",
+      )
+      const oxygenHydrogens = hydrogenCount(snapshot, oxygen)
+      if (weight === 2) {
+        doubleOxygens += 1
+        if (oxygenHeavy.length !== 1 || oxygenHeavy[0] !== phosphorus || oxygenHydrogens !== 0) {
+          return null
+        }
+        groupOxygens.push(oxygen)
+        continue
+      }
+      if (weight !== 1) {
+        return null
+      }
+      if (oxygenHeavy.length === 1 && oxygenHeavy[0] === phosphorus) {
+        // P–OH / P–O⁻ (a terminal phosphate oxygen).
+        if (oxygenHydrogens > 1) {
+          return null
+        }
+        terminalOxygens.push(oxygen)
+        groupOxygens.push(oxygen)
+        continue
+      }
+      if (oxygenHeavy.length === 2 && oxygenHeavy.includes(phosphorus) && oxygenHydrogens === 0) {
+        const carbon = oxygenHeavy.find((neighbour) => neighbour !== phosphorus)
+        if (
+          carbon === undefined ||
+          elementOf(snapshot, carbon) !== "C" ||
+          snapshot.bondWeightOf(oxygen, carbon) !== 1 ||
+          bridgeOxygen !== undefined
+        ) {
+          return null
+        }
+        bridgeOxygen = oxygen
+        bridgeCarbon = carbon
+        groupOxygens.push(oxygen)
+        continue
+      }
+      // A second ester bridge makes this a diester; P–O–P is a pyrophosphate.
+      return null
+    }
+
+    if (
+      doubleOxygens !== 1 ||
+      terminalOxygens.length !== 2 ||
+      bridgeOxygen === undefined ||
+      bridgeCarbon === undefined
+    ) {
+      return null
+    }
+
+    // A terminal P–O with no hydrogen is an O⁻; two of them are the usual
+    // physiological phosphate dianion. Any other protonation is represented
+    // exactly as drawn, never guessed from the SMILES spelling.
+    const negativeOxygens = terminalOxygens.filter(
+      (oxygen) => hydrogenCount(snapshot, oxygen) === 0,
+    ).length
+    const charge = (negativeOxygens === 0 ? 0 : -negativeOxygens) as 0 | -1 | -2
+
+    byBridgeOxygen.set(bridgeOxygen, {
+      phosphorus,
+      bridgeOxygen,
+      carbon: bridgeCarbon,
+      atoms: [phosphorus, ...groupOxygens],
+      charge,
+    })
+  }
+
+  return { byBridgeOxygen, heavyTotal }
+}
+
+/** The O substituent of one chain carbon: either –OH or –O–PO3. */
+interface OxygenSubstituent {
+  oxygen: number
+  phosphate?: PhosphateGroup
+}
+
+/**
+ * A chain carbon must carry exactly one oxygen substituent. Bare –OH is the
+ * classic sugar hydroxyl; the only other accepted form is a validated
+ * phosphate monoester bridging oxygen.
+ */
+function chainOxygenSubstituent(
+  snapshot: GraphSnapshot,
+  carbon: number,
+  phosphates: Map<number, PhosphateGroup>,
+): OxygenSubstituent | null {
+  const oxygens = neighboursOf(snapshot, carbon).filter(
+    (neighbour) => elementOf(snapshot, neighbour) === "O",
+  )
+  if (oxygens.length !== 1) {
+    return null
+  }
+  const oxygen = oxygens[0]
+  const phosphate = phosphates.get(oxygen)
+  if (phosphate !== undefined) {
+    return phosphate.carbon === carbon ? { oxygen, phosphate } : null
+  }
+  if (!isOxygenOH(snapshot, oxygen)) {
+    return null
+  }
+  const heavy = neighboursOf(snapshot, oxygen).filter(
+    (neighbour) => elementOf(snapshot, neighbour) !== "H",
+  )
+  if (heavy.length !== 1 || heavy[0] !== carbon) {
+    return null
+  }
+  return { oxygen }
+}
+
 function ringMemberIds(snapshot: GraphSnapshot): Set<number> {
   const members = new Set<number>()
   for (const ring of snapshot.rings) {
@@ -121,25 +305,29 @@ function isChainCarbon(snapshot: GraphSnapshot, id: number, ringMembers: Set<num
 interface ChainLeg {
   /** Stereocenters along the leg, in walk order (carbonyl → terminus). */
   centers: number[]
-  /** Oh oxygen ids seen on the leg (coverage accounting). */
-  hydroxyls: number[]
-  /** Terminal CH2OH carbon closing the leg. */
+  /** The O substituent of each center, same order as `centers`. */
+  centerOxygens: OxygenSubstituent[]
+  /** Terminal CH2OH / CH2OPO3 carbon closing the leg. */
   terminus: number
+  /** The terminal carbon's O substituent. */
+  terminalOxygen: OxygenSubstituent
 }
 
 /**
  * Walk a sp3 polyhydroxy leg outward from the chain neighbour `start`,
  * coming from `previous`. Every intermediate carbon must carry exactly one
- * -OH and continue linearly; the leg must close on a CH2OH terminus.
+ * –OH / –OPO3 substituent and continue linearly; the leg must close on a
+ * CH2OH / CH2OPO3 terminus.
  */
 function walkChainLeg(
   snapshot: GraphSnapshot,
   start: number,
   previous: number,
   ringMembers: Set<number>,
+  phosphates: Map<number, PhosphateGroup>,
 ): ChainLeg | null {
   const centers: number[] = []
-  const hydroxyls: number[] = []
+  const centerOxygens: OxygenSubstituent[] = []
   let current = start
   let prev = previous
   for (let step = 0; step < MAX_CHAIN_CARBONS + 2; step += 1) {
@@ -149,20 +337,22 @@ function walkChainLeg(
     const carbons = neighboursOf(snapshot, current).filter(
       (id) => elementOf(snapshot, id) === "C" && id !== prev,
     )
-    const hydroxyl = neighboursOf(snapshot, current).filter((id) => isOxygenOH(snapshot, id))
+    const oxygen = chainOxygenSubstituent(snapshot, current, phosphates)
+    if (oxygen === null) {
+      return null
+    }
     if (carbons.length === 0) {
-      // Terminal slot: must be CH2OH (exactly one -OH, two virtual Hs).
-      if (hydroxyl.length === 1 && hydrogenCount(snapshot, current) === 2) {
-        hydroxyls.push(hydroxyl[0])
-        return { centers, hydroxyls, terminus: current }
+      // Terminal slot: CH2OH or CH2OPO3 (two virtual Hs).
+      if (hydrogenCount(snapshot, current) === 2) {
+        return { centers, centerOxygens, terminus: current, terminalOxygen: oxygen }
       }
       return null
     }
-    if (carbons.length !== 1 || hydroxyl.length !== 1) {
+    if (carbons.length !== 1) {
       return null
     }
-    hydroxyls.push(hydroxyl[0])
     centers.push(current)
+    centerOxygens.push(oxygen)
     prev = current
     current = carbons[0]
   }
@@ -218,104 +408,187 @@ function findCarbonyl(snapshot: GraphSnapshot, ringMembers: Set<number>): Carbon
 }
 
 /**
- * Recognize an open-chain aldose/ketose – or, when no carbonyl is present, a
- * reduced sugar (alditol: a linear HOCH2–(CHOH)n–CH2OH polyol). Returns null
- * for anything else: cyclic forms, branched chains, chains carrying anything
- * but C/O/H.
+ * Recognize an open-chain aldose/ketose (including sugar phosphate
+ * monoesters) – or, when no carbonyl is present, a reduced sugar (alditol:
+ * a linear HOCH2–(CHOH)n–CH2OH polyol). Returns null for anything else:
+ * cyclic forms, branched chains, unsupported phosphorus chemistry, chains
+ * carrying anything but C/O/H.
  */
 export function recognizeOpenChainSugar(
   snapshot: GraphSnapshot,
   chirality: Map<number, string>,
 ): FischerRecognition | null {
   const ringMembers = ringMemberIds(snapshot)
-
-  // Every heavy atom is C or O – rules out amino acids / nucleotides.
-  let heavyTotal = 0
-  for (const atom of snapshot.atoms.values()) {
-    if (atom.element === "H") {
-      continue
-    }
-    if (atom.element !== "C" && atom.element !== "O") {
-      return null
-    }
-    heavyTotal += 1
+  const phosphateScan = scanPhosphates(snapshot, ringMembers)
+  if (phosphateScan === null) {
+    return null
   }
 
   const carbonyl = findCarbonyl(snapshot, ringMembers)
   if (carbonyl !== null) {
-    return recognizeCarbonylSugar(snapshot, chirality, carbonyl, ringMembers, heavyTotal)
+    return recognizeCarbonylSugar(snapshot, chirality, carbonyl, ringMembers, phosphateScan)
   }
-  return recognizeAlditol(snapshot, chirality, ringMembers, heavyTotal)
+  return recognizeAlditol(snapshot, chirality, ringMembers, phosphateScan)
 }
 
-/** The aldose/ketose body, unchanged: one carbonyl anchoring the chain walk. */
+function terminalLabelOf(oxygen: OxygenSubstituent): {
+  text: "CH2OH" | "CH2OPO3"
+  phosphate?: FischerPhosphate
+} {
+  if (oxygen.phosphate === undefined) {
+    return { text: "CH2OH" }
+  }
+  return { text: "CH2OPO3", phosphate: { charge: oxygen.phosphate.charge } }
+}
+
+function phosphateOf(oxygen: OxygenSubstituent): FischerPhosphate | undefined {
+  return oxygen.phosphate === undefined ? undefined : { charge: oxygen.phosphate.charge }
+}
+
+function addOxygenCoverage(covered: Set<number>, oxygen: OxygenSubstituent): void {
+  covered.add(oxygen.oxygen)
+  if (oxygen.phosphate !== undefined) {
+    for (const id of oxygen.phosphate.atoms) {
+      covered.add(id)
+    }
+  }
+}
+
+/** The aldose/ketose body, plus any validated phosphate monoester groups. */
 function recognizeCarbonylSugar(
   snapshot: GraphSnapshot,
   chirality: Map<number, string>,
   carbonyl: CarbonylHit,
   ringMembers: Set<number>,
-  heavyTotal: number,
+  phosphateScan: PhosphateScan,
 ): FischerRecognition | null {
+  const { byBridgeOxygen, heavyTotal } = phosphateScan
   const ketone = carbonyl.kind === "ketone"
   let chainOrder: number[]
-  let topLabel: "CHO" | "CH2OH"
-  const hydroxyls: number[] = [carbonyl.oxygen]
+  let topLabel: FischerTerminalLabel
+  let bottomLabel: "CH2OH" | "CH2OPO3"
+  let topOxygen: number
+  let bottomOxygen: number
+  let topPhosphate: FischerPhosphate | undefined
+  let bottomPhosphate: FischerPhosphate | undefined
+  const centerOxygens = new Map<number, OxygenSubstituent>()
+  const chainOxygens: OxygenSubstituent[] = [{ oxygen: carbonyl.oxygen }]
 
   if (!ketone) {
-    const leg = walkChainLeg(snapshot, carbonyl.arms[0], carbonyl.carbonyl, ringMembers)
+    const leg = walkChainLeg(
+      snapshot,
+      carbonyl.arms[0],
+      carbonyl.carbonyl,
+      ringMembers,
+      byBridgeOxygen,
+    )
     if (leg === null) {
       return null
     }
     topLabel = "CHO"
+    topOxygen = carbonyl.oxygen
+    const bottom = terminalLabelOf(leg.terminalOxygen)
+    bottomLabel = bottom.text
+    bottomOxygen = leg.terminalOxygen.oxygen
+    bottomPhosphate = bottom.phosphate
     chainOrder = [carbonyl.carbonyl, ...leg.centers, leg.terminus]
-    hydroxyls.push(...leg.hydroxyls)
+    leg.centers.forEach((center, index) => {
+      centerOxygens.set(center, leg.centerOxygens[index])
+    })
+    chainOxygens.push(...leg.centerOxygens, leg.terminalOxygen)
   } else {
     if (carbonyl.arms.length !== 2) {
       return null
     }
-    const legA = walkChainLeg(snapshot, carbonyl.arms[0], carbonyl.carbonyl, ringMembers)
-    const legB = walkChainLeg(snapshot, carbonyl.arms[1], carbonyl.carbonyl, ringMembers)
+    const legA = walkChainLeg(
+      snapshot,
+      carbonyl.arms[0],
+      carbonyl.carbonyl,
+      ringMembers,
+      byBridgeOxygen,
+    )
+    const legB = walkChainLeg(
+      snapshot,
+      carbonyl.arms[1],
+      carbonyl.carbonyl,
+      ringMembers,
+      byBridgeOxygen,
+    )
     if (legA === null || legB === null) {
       return null
     }
     // The carbonyl sits as close to the top as possible: the shorter leg is
-    // drawn upward; determinism on ties by first atom index.
-    const aShorter =
+    // drawn upward. On a tie an unphosphorylated CH2OH end takes the top
+    // (ketose C1), then atom index keeps the choice deterministic.
+    const rankA = legA.terminalOxygen.phosphate === undefined ? 0 : 1
+    const rankB = legB.terminalOxygen.phosphate === undefined ? 0 : 1
+    const aUp =
       legA.centers.length !== legB.centers.length
         ? legA.centers.length < legB.centers.length
-        : carbonyl.arms[0] < carbonyl.arms[1]
-    const up = aShorter ? legA : legB
-    const down = aShorter ? legB : legA
-    topLabel = "CH2OH"
-    chainOrder = [
-      up.terminus,
-      ...[...up.centers].reverse(),
-      carbonyl.carbonyl,
-      ...down.centers,
-      down.terminus,
-    ]
-    hydroxyls.push(...up.hydroxyls, ...down.hydroxyls)
+        : rankA !== rankB
+          ? rankA < rankB
+          : carbonyl.arms[0] < carbonyl.arms[1]
+    const up = aUp ? legA : legB
+    const down = aUp ? legB : legA
+    const top = terminalLabelOf(up.terminalOxygen)
+    const bottom = terminalLabelOf(down.terminalOxygen)
+    topLabel = top.text
+    topOxygen = up.terminalOxygen.oxygen
+    topPhosphate = top.phosphate
+    bottomLabel = bottom.text
+    bottomOxygen = down.terminalOxygen.oxygen
+    bottomPhosphate = bottom.phosphate
+    const upCenters = [...up.centers].reverse()
+    const upOxygens = [...up.centerOxygens].reverse()
+    chainOrder = [up.terminus, ...upCenters, carbonyl.carbonyl, ...down.centers, down.terminus]
+    upCenters.forEach((center, index) => {
+      centerOxygens.set(center, upOxygens[index])
+    })
+    down.centers.forEach((center, index) => {
+      centerOxygens.set(center, down.centerOxygens[index])
+    })
+    chainOxygens.push(
+      ...up.centerOxygens,
+      up.terminalOxygen,
+      ...down.centerOxygens,
+      down.terminalOxygen,
+    )
   }
 
   if (chainOrder.length < 3 || chainOrder.length > MAX_CHAIN_CARBONS + 2) {
     return null
   }
 
-  // Coverage: the walked chain plus its oxygens must be the whole molecule.
-  const covered = new Set<number>([...chainOrder, ...hydroxyls])
+  // Coverage: the walked chain plus every O/P must be the whole molecule, and
+  // every validated phosphate group must belong to the drawn chain.
+  const covered = new Set<number>(chainOrder)
+  for (const oxygen of chainOxygens) {
+    addOxygenCoverage(covered, oxygen)
+  }
   if (covered.size !== heavyTotal) {
+    return null
+  }
+  const usedPhosphates = new Set<number>()
+  for (const oxygen of chainOxygens) {
+    if (oxygen.phosphate !== undefined) {
+      usedPhosphates.add(oxygen.phosphate.phosphorus)
+    }
+  }
+  if (usedPhosphates.size !== byBridgeOxygen.size) {
     return null
   }
 
   // Stereocenters: the middle spine atoms EXCLUDING the carbonyl carbon
-  // (mid-chain for ketoses): every one must carry an R/S code.
+  // (mid-chain for ketoses): every one must carry an R/S code. A phosphorylated
+  // achiral ketotriose (DHAP) has no stereocenter but is still a valid sugar
+  // phosphate; unphosphorylated achiral chains keep the old strict rejection.
   const centerAtomSet = new Set(
     chainOrder.filter(
       (id, index) => index > 0 && index < chainOrder.length - 1 && id !== carbonyl.carbonyl,
     ),
   )
   if (
-    centerAtomSet.size === 0 ||
+    (centerAtomSet.size === 0 && byBridgeOxygen.size === 0) ||
     [...centerAtomSet].some((id) => chirality.get(id) === undefined)
   ) {
     return null
@@ -331,6 +604,10 @@ function recognizeCarbonylSugar(
     if (code !== "R" && code !== "S") {
       return null
     }
+    const oxygen = centerOxygens.get(center)
+    if (oxygen === undefined) {
+      return null
+    }
     const drawnUp = chainOrder[index - 1]
     const drawnDown = chainOrder[index + 1]
     const comparison = comparePriorities(snapshot, center, drawnUp, drawnDown)
@@ -338,19 +615,31 @@ function recognizeCarbonylSugar(
       return null
     }
     const ohSide: "left" | "right" = (code === "R") === (comparison === 1) ? "right" : "left"
-    const ohAtomIdx = hydroxylOf(snapshot, center)
-    if (ohAtomIdx === undefined) return null
-    centers.push({ atomIdx: center, ohAtomIdx, ohSide })
+    const phosphate = phosphateOf(oxygen)
+    centers.push({
+      atomIdx: center,
+      ohAtomIdx: oxygen.oxygen,
+      ohSide,
+      ...(phosphate !== undefined ? { phosphate } : {}),
+    })
   }
 
-  const slots: FischerSpineSlot[] = [
-    {
-      kind: "label",
-      text: topLabel,
-      carbonAtomIdx: chainOrder[0],
-      oxygenAtomIdx: topLabel === "CHO" ? carbonyl.oxygen : hydroxylOf(snapshot, chainOrder[0]),
-    },
-  ]
+  const topSlot: FischerSpineSlot = {
+    kind: "label",
+    text: topLabel,
+    carbonAtomIdx: chainOrder[0],
+    oxygenAtomIdx: topOxygen,
+    ...(topPhosphate !== undefined ? { phosphate: topPhosphate } : {}),
+  }
+  const bottomSlot: FischerSpineSlot = {
+    kind: "label",
+    text: bottomLabel,
+    carbonAtomIdx: chainOrder[chainOrder.length - 1],
+    oxygenAtomIdx: bottomOxygen,
+    ...(bottomPhosphate !== undefined ? { phosphate: bottomPhosphate } : {}),
+  }
+
+  const slots: FischerSpineSlot[] = [topSlot]
   if (ketone) {
     // Label the carbonyl position on the spine where it occurs (topSlots
     // cover the leg above it; fructose: straight after the top CH2OH).
@@ -376,15 +665,9 @@ function recognizeCarbonylSugar(
       slots.push({ kind: "center", center })
     }
   }
-  const bottomCarbon = chainOrder[chainOrder.length - 1]
-  slots.push({
-    kind: "label",
-    text: "CH2OH",
-    carbonAtomIdx: bottomCarbon,
-    oxygenAtomIdx: hydroxylOf(snapshot, bottomCarbon),
-  })
+  slots.push(bottomSlot)
 
-  return { ketone, topLabel, bottomLabel: "CH2OH", centers, slots }
+  return { ketone, topLabel, bottomLabel, centers, slots }
 }
 
 /** The side rule also accepts the lowercase pseudoasymmetric CIP labels. */
@@ -442,16 +725,22 @@ function recognizeAlditol(
   snapshot: GraphSnapshot,
   chirality: Map<number, string>,
   ringMembers: Set<number>,
-  heavyTotal: number,
+  phosphateScan: PhosphateScan,
 ): FischerRecognition | null {
+  // Reduced sugars stay the plain HOCH2–(CHOH)n–CH2OH family. Phosphorylated
+  // polyols are not one of the supported Calvin-cycle metabolites, so fail
+  // closed rather than widening the alditol gate.
+  if (phosphateScan.byBridgeOxygen.size > 0) {
+    return null
+  }
+  const { heavyTotal } = phosphateScan
+  const noPhosphates = new Map<number, PhosphateGroup>()
   const termini: { id: number; oh: number }[] = []
   for (const atom of snapshot.atoms.values()) {
     if (atom.element !== "C" || !isAlditolTerminus(snapshot, atom.vertexId, ringMembers)) {
       continue
     }
-    const oh = neighboursOf(snapshot, atom.vertexId).find((neighbour) =>
-      isOxygenOH(snapshot, neighbour),
-    )
+    const oh = hydroxylOf(snapshot, atom.vertexId)
     if (oh !== undefined) {
       termini.push({ id: atom.vertexId, oh })
     }
@@ -464,7 +753,7 @@ function recognizeAlditol(
     if (carbonNeighbour === undefined) {
       continue
     }
-    const leg = walkChainLeg(snapshot, carbonNeighbour, terminus.id, ringMembers)
+    const leg = walkChainLeg(snapshot, carbonNeighbour, terminus.id, ringMembers, noPhosphates)
     if (leg === null) {
       continue
     }
@@ -472,12 +761,27 @@ function recognizeAlditol(
     if (chainOrder.length < 3 || chainOrder.length > MAX_CHAIN_CARBONS + 2) {
       continue
     }
-    // Coverage: the walked chain plus its oxygens must be the whole molecule.
-    const hydroxyls = [terminus.oh, ...leg.hydroxyls]
-    const covered = new Set([...chainOrder, ...hydroxyls])
+    // Coverage: the walked chain plus its hydroxyl oxygens must be the whole
+    // molecule (alditols carry no phosphate, so this is the old accounting).
+    const covered = new Set<number>([
+      ...chainOrder,
+      terminus.oh,
+      ...leg.centerOxygens.map((oxygen) => oxygen.oxygen),
+      leg.terminalOxygen.oxygen,
+    ])
     if (covered.size !== heavyTotal) {
       continue
     }
+
+    // Oxygen identity follows the atom, not the drawn position: the chain may
+    // be reversed below, but each center keeps its own hydroxyl oxygen.
+    const oxygenByCarbon = new Map<number, number>([
+      [terminus.id, terminus.oh],
+      [leg.terminus, leg.terminalOxygen.oxygen],
+    ])
+    leg.centers.forEach((center, index) => {
+      oxygenByCarbon.set(center, leg.centerOxygens[index].oxygen)
+    })
 
     // Drawn direction: keep the orientation whose bottommost center is R.
     const firstCenter = chainOrder[1]
@@ -490,6 +794,11 @@ function recognizeAlditol(
     let rejected = false
     for (let index = 1; index < chainOrder.length - 1; index += 1) {
       const center = chainOrder[index]
+      const ohAtomIdx = oxygenByCarbon.get(center)
+      if (ohAtomIdx === undefined) {
+        rejected = true
+        break
+      }
       const drawnUp = chainOrder[index - 1]
       const drawnDown = chainOrder[index + 1]
       let comparison = comparePriorities(snapshot, center, drawnUp, drawnDown)
@@ -504,7 +813,7 @@ function recognizeAlditol(
       if (comparison === 0) {
         // Identical arms: an achiral center (no CIP label). Either side
         // depicts the same molecule; draw the textbook right-hand idiom.
-        centers.push({ atomIdx: center, ohSide: "right" })
+        centers.push({ atomIdx: center, ohAtomIdx, ohSide: "right" })
         continue
       }
       const code = chirality.get(center)
@@ -513,7 +822,7 @@ function recognizeAlditol(
         break
       }
       const ohSide: "left" | "right" = isRLike(code) === (comparison === 1) ? "right" : "left"
-      centers.push({ atomIdx: center, ohSide })
+      centers.push({ atomIdx: center, ohAtomIdx, ohSide })
     }
     // A real reduced sugar carries at least two stereocenters (erythritol
     // and up); glycerol-class single-center polyols stay skeletal.
@@ -521,11 +830,25 @@ function recognizeAlditol(
       continue
     }
 
-    const slots: FischerSpineSlot[] = [{ kind: "label", text: "CH2OH" }]
+    const topCarbon = chainOrder[0]
+    const bottomCarbon = chainOrder[chainOrder.length - 1]
+    const slots: FischerSpineSlot[] = [
+      {
+        kind: "label",
+        text: "CH2OH",
+        carbonAtomIdx: topCarbon,
+        oxygenAtomIdx: oxygenByCarbon.get(topCarbon),
+      },
+    ]
     for (const center of centers) {
       slots.push({ kind: "center", center })
     }
-    slots.push({ kind: "label", text: "CH2OH" })
+    slots.push({
+      kind: "label",
+      text: "CH2OH",
+      carbonAtomIdx: bottomCarbon,
+      oxygenAtomIdx: oxygenByCarbon.get(bottomCarbon),
+    })
     return { ketone: false, topLabel: "CH2OH", bottomLabel: "CH2OH", centers, slots }
   }
   return null
@@ -566,6 +889,9 @@ export function drawingToSvg(drawing: ProjectionDrawing): string {
 /** Subscript digits sit this many px below the label baseline. */
 const SUBSCRIPT_DROP = 7
 const SUBSCRIPT_SIZE = 14
+/** Superscript charge sits above the baseline, same optical size as a subscript. */
+const SUPERSCRIPT_RISE = 7
+const SUPERSCRIPT_SIZE = 14
 
 /** Ink-to-bond-end adjacency for right-side (OH) labels – they nearly touch
  * their bond, matching the RDKit depictions. */
@@ -594,13 +920,92 @@ function textWidth(text: string, fontSize?: number): number {
   return text.length * ((fontSize ?? FONT_SIZE) * 0.5)
 }
 
+/** Append –PO3 plus the terminal phosphate's protons / charge. */
+function appendPhosphateTail(runs: TextRun[], x: number, y: number, charge: 0 | -1 | -2): void {
+  let cursor = x
+  // The O directly attached to P is already placed; these are the remaining
+  // three phosphate oxygens, condensed as a real subscript "3".
+  runs.push({
+    text: "3",
+    x: cursor,
+    y: y + SUBSCRIPT_DROP,
+    fill: ATOM_COLOR_NEUTRAL,
+    fontSize: SUBSCRIPT_SIZE,
+  })
+  cursor += SUBSCRIPT_ADVANCE
+  if (charge === 0 || charge === -1) {
+    runs.push({ text: "H", x: cursor, y, fill: ATOM_COLOR_NEUTRAL })
+    cursor += LETTER_STEP
+  }
+  if (charge === 0) {
+    runs.push({
+      text: "2",
+      x: cursor,
+      y: y + SUBSCRIPT_DROP,
+      fill: ATOM_COLOR_NEUTRAL,
+      fontSize: SUBSCRIPT_SIZE,
+    })
+    return
+  }
+  runs.push({
+    text: charge === -2 ? "²⁻" : "⁻",
+    x: cursor,
+    y: y - SUPERSCRIPT_RISE,
+    fill: ATOM_COLOR_NEUTRAL,
+    fontSize: SUPERSCRIPT_SIZE,
+  })
+}
+
+/** Terminal –CH2–O–PO3 label; the carbon anchor matches CH2OH exactly. */
+function phosphateTerminalLabelRuns(
+  centerX: number,
+  y: number,
+  phosphate: FischerPhosphate,
+): TextRun[] {
+  const runs: TextRun[] = []
+  let x = centerX - LETTER_INK / 2
+  // C/H/2 belong to the terminal carbon; the first O is the ester bridge.
+  // P and the remaining phosphate glyphs are separate atoms, so they carry
+  // no carbon/oxygen role rather than being misattributed to either anchor.
+  runs.push({ text: "C", x, y, fill: ATOM_COLOR_NEUTRAL, atomRole: "carbon" })
+  x += LETTER_STEP
+  runs.push({ text: "H", x, y, fill: ATOM_COLOR_NEUTRAL, atomRole: "carbon" })
+  x += LETTER_STEP
+  runs.push({
+    text: "2",
+    x,
+    y: y + SUBSCRIPT_DROP,
+    fill: ATOM_COLOR_NEUTRAL,
+    fontSize: SUBSCRIPT_SIZE,
+    atomRole: "carbon",
+  })
+  x += SUBSCRIPT_ADVANCE
+  runs.push({ text: "O", x, y, fill: ATOM_COLOR_OXYGEN, atomRole: "oxygen" })
+  x += LETTER_STEP
+  runs.push({ text: "P", x, y, fill: ATOM_COLOR_PHOSPHORUS })
+  x += LETTER_STEP
+  runs.push({ text: "O", x, y, fill: ATOM_COLOR_OXYGEN })
+  x += LETTER_STEP
+  appendPhosphateTail(runs, x, y, phosphate.charge)
+  return runs
+}
+
 /**
- * Terminal labels ("CHO" / "CH2OH") as per-letter runs: the carbon letter
- * sits exactly on the bond, the "2" renders as a real subscript (smaller and
- * dropped below the baseline), oxygens take the app's atom palette. Every
- * letter occupies a LETTER_STEP-wide slot so adjacent letters never crowd.
+ * Terminal labels ("CHO" / "CH2OH" / "CH2OPO3") as per-letter runs: the
+ * carbon letter sits exactly on the bond, the "2" renders as a real
+ * subscript (smaller and dropped below the baseline), oxygens take the app's
+ * atom palette. Every letter occupies a LETTER_STEP-wide slot so adjacent
+ * letters never crowd.
  */
-function terminalLabelRuns(text: "CHO" | "CH2OH", centerX: number, y: number): TextRun[] {
+function terminalLabelRuns(
+  text: FischerTerminalLabel,
+  centerX: number,
+  y: number,
+  phosphate?: FischerPhosphate,
+): TextRun[] {
+  if (text === "CH2OPO3") {
+    return phosphateTerminalLabelRuns(centerX, y, phosphate ?? { charge: -2 })
+  }
   const runs: TextRun[] = []
   let x = centerX - LETTER_INK / 2
   runs.push({ text: "C", x, y, fill: ATOM_COLOR_NEUTRAL, atomRole: "carbon" })
@@ -652,6 +1057,117 @@ function slotCarbon(slot: FischerSpineSlot): number | undefined {
   return slot.kind === "center" ? slot.center.atomIdx : slot.carbonAtomIdx
 }
 
+/** One left-to-right unit of a condensed phosphate label. */
+interface PhosphateLabelUnit {
+  /** Horizontal room the unit reserves, including a trailing subscript gap. */
+  width: number
+  runsAt: (x: number, y: number) => TextRun[]
+}
+
+/**
+ * The side-group units in attachment order: bridge O, P, the remaining O3,
+ * then the protonation/charge tail. Keeping subscripts inside their units
+ * means a left-side label reverses unit order (like HO vs OH) without
+ * scrambling H₂/O₃ into 2H/3O.
+ */
+function phosphateLabelUnits(phosphate: FischerPhosphate): PhosphateLabelUnit[] {
+  const units: PhosphateLabelUnit[] = [
+    {
+      width: LETTER_STEP,
+      // The attachment O is the validated ester bridge to the chain carbon.
+      runsAt: (x, y) => [{ text: "O", x, y, fill: ATOM_COLOR_OXYGEN, atomRole: "oxygen" }],
+    },
+    {
+      width: LETTER_STEP,
+      runsAt: (x, y) => [{ text: "P", x, y, fill: ATOM_COLOR_PHOSPHORUS }],
+    },
+    {
+      width: LETTER_STEP + SUBSCRIPT_ADVANCE,
+      runsAt: (x, y) => [
+        { text: "O", x, y, fill: ATOM_COLOR_OXYGEN },
+        {
+          text: "3",
+          x: x + LETTER_STEP,
+          y: y + SUBSCRIPT_DROP,
+          fill: ATOM_COLOR_NEUTRAL,
+          fontSize: SUBSCRIPT_SIZE,
+        },
+      ],
+    },
+  ]
+  if (phosphate.charge === 0 || phosphate.charge === -1) {
+    units.push({
+      width: LETTER_STEP,
+      runsAt: (x, y) => [{ text: "H", x, y, fill: ATOM_COLOR_NEUTRAL }],
+    })
+  }
+  if (phosphate.charge === 0) {
+    // Neutral phosphate carries a second proton: the H above plus this
+    // subscript 2 form the terminal H₂ unit.
+    const hydrogen = units[units.length - 1]
+    units[units.length - 1] = {
+      width: LETTER_STEP + SUBSCRIPT_ADVANCE,
+      runsAt: (x, y) => [
+        ...hydrogen.runsAt(x, y),
+        {
+          text: "2",
+          x: x + LETTER_STEP,
+          y: y + SUBSCRIPT_DROP,
+          fill: ATOM_COLOR_NEUTRAL,
+          fontSize: SUBSCRIPT_SIZE,
+        },
+      ],
+    }
+  } else {
+    units.push({
+      width: LETTER_STEP,
+      runsAt: (x, y) => [
+        {
+          text: phosphate.charge === -2 ? "²⁻" : "⁻",
+          x,
+          y: y - SUPERSCRIPT_RISE,
+          fill: ATOM_COLOR_NEUTRAL,
+          fontSize: SUPERSCRIPT_SIZE,
+        },
+      ],
+    })
+  }
+  return units
+}
+
+/**
+ * A phosphorylated stereocenter's side group. Mirrors the OH idiom: the
+ * attachment O sits next to the bond, the rest of the group reads outward.
+ * Left-side labels reverse the unit order, exactly like "HO" vs "OH", while
+ * H₂/O₃/charge keep their own internal order.
+ */
+function phosphateSideRuns(
+  spineX: number,
+  y: number,
+  ohLeft: boolean,
+  phosphate: FischerPhosphate,
+): TextRun[] {
+  const units = phosphateLabelUnits(phosphate)
+  const runs: TextRun[] = []
+  if (ohLeft) {
+    let x = spineX - ARM - LEFT_BOND_LABEL_GAP - LETTER_INK
+    units.forEach((unit, index) => {
+      if (index > 0) {
+        x -= unit.width
+      }
+      runs.push(...unit.runsAt(x, y))
+    })
+    return runs
+  }
+
+  let x = spineX + ARM + BOND_LABEL_GAP
+  for (const unit of units) {
+    runs.push(...unit.runsAt(x, y))
+    x += unit.width
+  }
+  return runs
+}
+
 /**
  * The classic Fischer projection as shared drawing elements, atom-colored
  * (red oxygens) and typed like the rest of the app – natural size, padded.
@@ -669,7 +1185,7 @@ export function drawFischer(
   recognition.slots.forEach((slot, index) => {
     const y = index * SPINE_STEP
     if (slot.kind === "label") {
-      for (const run of terminalLabelRuns(slot.text, spineX, y)) {
+      for (const run of terminalLabelRuns(slot.text, spineX, y, slot.phosphate)) {
         elements.push({
           kind: "text",
           x: run.x,
@@ -678,7 +1194,10 @@ export function drawFischer(
           anchor: "start",
           fill: run.fill,
           ...(run.fontSize !== undefined ? { fontSize: run.fontSize } : {}),
-          diffKey: atomClass(run.atomRole === "oxygen" ? slot.oxygenAtomIdx : slot.carbonAtomIdx),
+          diffKey:
+            run.atomRole === undefined
+              ? undefined
+              : atomClass(run.atomRole === "oxygen" ? slot.oxygenAtomIdx : slot.carbonAtomIdx),
         })
       }
       return
@@ -733,7 +1252,21 @@ export function drawFischer(
       ),
     })
     const ohLeft = slot.center.ohSide === "left"
-    if (ohLeft) {
+    const phosphate = slot.center.phosphate
+    if (phosphate !== undefined) {
+      for (const run of phosphateSideRuns(spineX, y, ohLeft, phosphate)) {
+        elements.push({
+          kind: "text",
+          x: run.x,
+          y: run.y,
+          text: run.text,
+          anchor: "start",
+          fill: run.fill,
+          ...(run.fontSize !== undefined ? { fontSize: run.fontSize } : {}),
+          diffKey: run.atomRole === "oxygen" ? atomClass(slot.center.ohAtomIdx) : undefined,
+        })
+      }
+    } else if (ohLeft) {
       const bondEndX = spineX - ARM - LEFT_BOND_LABEL_GAP
       const ox = bondEndX - LETTER_INK
       elements.push({

@@ -381,6 +381,23 @@ describe("Fischer projections", () => {
     expect(textsOf(svg)).not.toContain("CHO")
   })
 
+  it("renders a sugar phosphate as Fischer and honors the fischer opt-out", () => {
+    const f6pDianion = "O=C(CO)[C@@H](O)[C@H](O)[C@H](O)COP(=O)([O-])[O-]"
+    const normal = render(f6pDianion)
+    expect(normal.recognized).toBe("fischer")
+    const texts = textsOf(normal.svg)
+    expect(texts).toContain("P")
+    expect(texts).not.toContain("CH2OPO3")
+    const phosphorus = Array.from(normal.svg.querySelectorAll("text")).find(
+      (node) => node.textContent === "P",
+    )
+    expect(phosphorus?.getAttribute("fill")).toBe(ATOM_COLOR_PHOSPHORUS)
+
+    const skeletal = render(f6pDianion, { fischer: false })
+    expect(skeletal.recognized).toBe(false)
+    expect(textsOf(skeletal.svg)).not.toContain("CH2OPO3")
+  })
+
   it("renders an open-chain ketose with a real double bond, never '='", () => {
     const { svg, recognized } = render(OPEN_FRUCTOSE)
     expect(recognized).toBe("fischer")

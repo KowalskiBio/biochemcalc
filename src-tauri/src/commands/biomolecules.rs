@@ -773,7 +773,7 @@ pub fn do_delete_topic(
     BiomoleculeRepo::list_data(conn)
 }
 
-/// Older clients omit `haworth`; saccharide detection stays on for them.
+/// Legacy update requests omit projection flags.
 fn default_true() -> bool {
     true
 }
@@ -787,12 +787,11 @@ pub struct CreateMoleculePayload {
     /// Optional raw JSON Haworth spec (see `validate_projection`).
     #[serde(default)]
     pub projection: Option<String>,
-    /// Draw a Haworth projection (true) or a plain skeletal one (false).
-    #[serde(default = "default_true")]
+    /// Opt in to Haworth projection; omitted means off for a new molecule.
+    #[serde(default)]
     pub haworth: bool,
-    /// Draw a Fischer projection for open-chain sugars (true) or a plain
-    /// skeletal one (false). Older clients omit it; detection stays on.
-    #[serde(default = "default_true")]
+    /// Opt in to Fischer projection; omitted means off for a new molecule.
+    #[serde(default)]
     pub fischer: bool,
     #[serde(default)]
     pub traits: HashMap<String, String>,
@@ -3709,7 +3708,7 @@ mod tests {
             .find(|m| m.slug == "watsonin")
             .expect("created");
         assert_eq!(created.category_slug, "aminokyseliny");
-        assert!(created.haworth, "an omitted haworth field defaults to true");
+        assert!(created.haworth, "an explicit true survives create");
         assert_eq!(
             created.traits.get("abbreviation").map(String::as_str),
             Some("Wat")
@@ -3793,6 +3792,33 @@ mod tests {
         )
         .expect("delete");
         assert!(!data.molecules.iter().any(|m| m.id == created.id));
+    }
+
+    #[test]
+    fn new_molecule_projection_flags_default_to_off() {
+        let conn = setup_conn();
+        let teacher = teacher_id(&conn);
+        for enabled in [false, true] {
+            let name = if enabled {
+                "Explicit Fischer"
+            } else {
+                "Default skeletal"
+            };
+            let mut input = serde_json::json!({
+                "categoryId": "sacharidy",
+                "name": name,
+                "smiles": "OC[C@@H](O)[C@H](O)[C@@H](O)CO",
+            });
+            if enabled {
+                input["fischer"] = serde_json::json!(true);
+                input["haworth"] = serde_json::json!(true);
+            }
+            let payload = serde_json::from_value(input).expect("decode create request");
+            let data = do_create_molecule(&conn, &teacher, payload).expect("create");
+            let created = data.molecules.iter().find(|m| m.name == name).unwrap();
+            assert_eq!(created.haworth, enabled);
+            assert_eq!(created.fischer, enabled);
+        }
     }
 
     #[test]
