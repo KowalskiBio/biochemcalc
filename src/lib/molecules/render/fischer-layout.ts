@@ -19,17 +19,24 @@
 
 import { ATOM_COLOR_NEUTRAL, ATOM_COLOR_OXYGEN } from "@/lib/molecules/render/atom-palette"
 import type { DrawingElement, ProjectionDrawing } from "@/lib/molecules/render/projection"
+import type { MolBondSnapshot } from "@/lib/molecules/render/rdkit-engine"
 import { comparePriorities, type GraphSnapshot } from "@/lib/molecules/render/recognize"
 
 /** One stereocenter on the drawn spine, top→bottom order. */
 export interface FischerChainCenter {
   atomIdx: number
+  ohAtomIdx?: number
   ohSide: "left" | "right"
 }
 
 export type FischerSpineSlot =
-  | { kind: "label"; text: "CHO" | "CH2OH" }
-  | { kind: "carbonyl" }
+  | {
+      kind: "label"
+      text: "CHO" | "CH2OH"
+      carbonAtomIdx?: number
+      oxygenAtomIdx?: number
+    }
+  | { kind: "carbonyl"; carbonAtomIdx?: number; oxygenAtomIdx?: number }
   | { kind: "center"; center: FischerChainCenter }
 
 export interface FischerRecognition {
@@ -84,6 +91,10 @@ function hydrogenCount(snapshot: GraphSnapshot, id: number): number {
 /** An -OH oxygen: element O carrying at least one (virtual) hydrogen. */
 function isOxygenOH(snapshot: GraphSnapshot, id: number): boolean {
   return elementOf(snapshot, id) === "O" && hydrogenCount(snapshot, id) >= 1
+}
+
+function hydroxylOf(snapshot: GraphSnapshot, atom: number): number | undefined {
+  return neighboursOf(snapshot, atom).find((neighbour) => isOxygenOH(snapshot, neighbour))
 }
 
 function ringMemberIds(snapshot: GraphSnapshot): Set<number> {
@@ -327,10 +338,19 @@ function recognizeCarbonylSugar(
       return null
     }
     const ohSide: "left" | "right" = (code === "R") === (comparison === 1) ? "right" : "left"
-    centers.push({ atomIdx: center, ohSide })
+    const ohAtomIdx = hydroxylOf(snapshot, center)
+    if (ohAtomIdx === undefined) return null
+    centers.push({ atomIdx: center, ohAtomIdx, ohSide })
   }
 
-  const slots: FischerSpineSlot[] = [{ kind: "label", text: topLabel }]
+  const slots: FischerSpineSlot[] = [
+    {
+      kind: "label",
+      text: topLabel,
+      carbonAtomIdx: chainOrder[0],
+      oxygenAtomIdx: topLabel === "CHO" ? carbonyl.oxygen : hydroxylOf(snapshot, chainOrder[0]),
+    },
+  ]
   if (ketone) {
     // Label the carbonyl position on the spine where it occurs (topSlots
     // cover the leg above it; fructose: straight after the top CH2OH).
@@ -339,7 +359,11 @@ function recognizeCarbonylSugar(
       if (index === carbonylIndex) {
         // The ketone position renders as an unlabeled carbonyl vertex with a
         // real double bond to its oxygen (see drawFischer), never a "C=O".
-        slots.push({ kind: "carbonyl" })
+        slots.push({
+          kind: "carbonyl",
+          carbonAtomIdx: carbonyl.carbonyl,
+          oxygenAtomIdx: carbonyl.oxygen,
+        })
         continue
       }
       const center = centers.find((candidate) => candidate.atomIdx === chainOrder[index])
@@ -352,7 +376,13 @@ function recognizeCarbonylSugar(
       slots.push({ kind: "center", center })
     }
   }
-  slots.push({ kind: "label", text: "CH2OH" })
+  const bottomCarbon = chainOrder[chainOrder.length - 1]
+  slots.push({
+    kind: "label",
+    text: "CH2OH",
+    carbonAtomIdx: bottomCarbon,
+    oxygenAtomIdx: hydroxylOf(snapshot, bottomCarbon),
+  })
 
   return { ketone, topLabel, bottomLabel: "CH2OH", centers, slots }
 }
@@ -375,16 +405,16 @@ function chiralityRank(code: string | undefined): number {
 }
 
 /** A terminal CH2OH carbon: one carbon neighbour, one -OH, two hydrogens. */
-function isAlditolTerminus(
-  snapshot: GraphSnapshot,
-  id: number,
-  ringMembers: Set<number>,
-): boolean {
+function isAlditolTerminus(snapshot: GraphSnapshot, id: number, ringMembers: Set<number>): boolean {
   if (!isChainCarbon(snapshot, id, ringMembers)) {
     return false
   }
-  const carbons = neighboursOf(snapshot, id).filter((neighbour) => elementOf(snapshot, neighbour) === "C")
-  const hydroxyls = neighboursOf(snapshot, id).filter((neighbour) => isOxygenOH(snapshot, neighbour))
+  const carbons = neighboursOf(snapshot, id).filter(
+    (neighbour) => elementOf(snapshot, neighbour) === "C",
+  )
+  const hydroxyls = neighboursOf(snapshot, id).filter((neighbour) =>
+    isOxygenOH(snapshot, neighbour),
+  )
   return carbons.length === 1 && hydroxyls.length === 1 && hydrogenCount(snapshot, id) === 2
 }
 
@@ -515,7 +545,7 @@ export function drawingToSvg(drawing: ProjectionDrawing): string {
     if (element.kind === "line") {
       const width = element.bold === true ? BOLD_STROKE_WIDTH : STROKE_WIDTH
       parts.push(
-        `<line x1='${element.x1}' y1='${element.y1}' x2='${element.x2}' y2='${element.y2}' stroke='${ATOM_COLOR_NEUTRAL}' stroke-width='${width}' stroke-linecap='round'/>`,
+        `<line x1='${element.x1}' y1='${element.y1}' x2='${element.x2}' y2='${element.y2}' stroke='${ATOM_COLOR_NEUTRAL}' stroke-width='${width}' stroke-linecap='round'${element.diffKey ? ` class='${element.diffKey}'` : ""}/>`,
       )
     } else {
       const fill = element.fill ?? ATOM_COLOR_NEUTRAL
@@ -526,7 +556,7 @@ export function drawingToSvg(drawing: ProjectionDrawing): string {
       // read vertically centered against the bond (dy = −0.1 · font-size).
       const dy = -(fontSize * 0.1).toFixed(2)
       parts.push(
-        `<text x='${element.x}' y='${element.y}' dy='${dy}' font-size='${fontSize}' dominant-baseline='central' text-anchor='${element.anchor ?? "middle"}' fill='${fill}'>${text}</text>`,
+        `<text x='${element.x}' y='${element.y}' dy='${dy}' font-size='${fontSize}' dominant-baseline='central' text-anchor='${element.anchor ?? "middle"}' fill='${fill}'${element.diffKey ? ` class='${element.diffKey}'` : ""}>${text}</text>`,
       )
     }
   }
@@ -551,6 +581,7 @@ interface TextRun {
   y: number
   fill: string
   fontSize?: number
+  atomRole?: "carbon" | "oxygen"
 }
 
 /** Vertical spacing between two spine slots – 1.3 bonds keeps the textbook
@@ -572,9 +603,9 @@ function textWidth(text: string, fontSize?: number): number {
 function terminalLabelRuns(text: "CHO" | "CH2OH", centerX: number, y: number): TextRun[] {
   const runs: TextRun[] = []
   let x = centerX - LETTER_INK / 2
-  runs.push({ text: "C", x, y, fill: ATOM_COLOR_NEUTRAL })
+  runs.push({ text: "C", x, y, fill: ATOM_COLOR_NEUTRAL, atomRole: "carbon" })
   x += LETTER_STEP
-  runs.push({ text: "H", x, y, fill: ATOM_COLOR_NEUTRAL })
+  runs.push({ text: "H", x, y, fill: ATOM_COLOR_NEUTRAL, atomRole: "carbon" })
   x += LETTER_STEP
   if (text === "CH2OH") {
     runs.push({
@@ -583,22 +614,53 @@ function terminalLabelRuns(text: "CHO" | "CH2OH", centerX: number, y: number): T
       y: y + SUBSCRIPT_DROP,
       fill: ATOM_COLOR_NEUTRAL,
       fontSize: SUBSCRIPT_SIZE,
+      atomRole: "carbon",
     })
     x += SUBSCRIPT_ADVANCE
   }
-  runs.push({ text: "O", x, y, fill: ATOM_COLOR_OXYGEN })
+  runs.push({ text: "O", x, y, fill: ATOM_COLOR_OXYGEN, atomRole: "oxygen" })
   x += LETTER_STEP
   if (text === "CH2OH") {
-    runs.push({ text: "H", x, y, fill: ATOM_COLOR_NEUTRAL })
+    runs.push({ text: "H", x, y, fill: ATOM_COLOR_NEUTRAL, atomRole: "oxygen" })
   }
   return runs
+}
+
+function atomClass(atom: number | undefined): string | undefined {
+  return atom === undefined ? undefined : `atom-${atom}`
+}
+
+function bondClass(
+  a: number | undefined,
+  b: number | undefined,
+  bonds: readonly MolBondSnapshot[],
+): string | undefined {
+  if (a === undefined || b === undefined) return undefined
+  const index = bonds.findIndex(
+    (bond) =>
+      (bond.beginIdx === a && bond.endIdx === b) || (bond.beginIdx === b && bond.endIdx === a),
+  )
+  return index < 0 ? undefined : `bond-${index}`
+}
+
+function semanticClass(...tokens: (string | undefined)[]): string | undefined {
+  const value = tokens.filter((token): token is string => token !== undefined).join(" ")
+  return value.length > 0 ? value : undefined
+}
+
+function slotCarbon(slot: FischerSpineSlot): number | undefined {
+  return slot.kind === "center" ? slot.center.atomIdx : slot.carbonAtomIdx
 }
 
 /**
  * The classic Fischer projection as shared drawing elements, atom-colored
  * (red oxygens) and typed like the rest of the app – natural size, padded.
+ * RDKit bonds supply stable atom/bond classes for molecular-autopsy colours.
  */
-export function drawFischer(recognition: FischerRecognition): ProjectionDrawing {
+export function drawFischer(
+  recognition: FischerRecognition,
+  bonds: readonly MolBondSnapshot[] = [],
+): ProjectionDrawing {
   const elements: DrawingElement[] = []
   const spineX = 0
   const bodyOf = (slot: FischerSpineSlot): number =>
@@ -616,6 +678,7 @@ export function drawFischer(recognition: FischerRecognition): ProjectionDrawing 
           anchor: "start",
           fill: run.fill,
           ...(run.fontSize !== undefined ? { fontSize: run.fontSize } : {}),
+          diffKey: atomClass(run.atomRole === "oxygen" ? slot.oxygenAtomIdx : slot.carbonAtomIdx),
         })
       }
       return
@@ -623,8 +686,24 @@ export function drawFischer(recognition: FischerRecognition): ProjectionDrawing 
     if (slot.kind === "carbonyl") {
       // Ketone vertex: unlabeled carbon on the spine, oxygen to the RIGHT as
       // a proper double bond – two short parallel strokes ending at a red O.
-      elements.push({ kind: "line", x1: spineX, y1: y - 2, x2: spineX + ARM, y2: y - 2 })
-      elements.push({ kind: "line", x1: spineX, y1: y + 2, x2: spineX + ARM, y2: y + 2 })
+      const carbonylBond = bondClass(slot.carbonAtomIdx, slot.oxygenAtomIdx, bonds)
+      const carbonylClass = semanticClass(atomClass(slot.carbonAtomIdx), carbonylBond)
+      elements.push({
+        kind: "line",
+        x1: spineX,
+        y1: y - 2,
+        x2: spineX + ARM,
+        y2: y - 2,
+        diffKey: carbonylClass,
+      })
+      elements.push({
+        kind: "line",
+        x1: spineX,
+        y1: y + 2,
+        x2: spineX + ARM,
+        y2: y + 2,
+        diffKey: carbonylClass,
+      })
       elements.push({
         kind: "text",
         x: spineX + ARM + BOND_LABEL_GAP,
@@ -632,6 +711,7 @@ export function drawFischer(recognition: FischerRecognition): ProjectionDrawing 
         text: "O",
         anchor: "start",
         fill: ATOM_COLOR_OXYGEN,
+        diffKey: atomClass(slot.oxygenAtomIdx),
       })
       return
     }
@@ -641,7 +721,17 @@ export function drawFischer(recognition: FischerRecognition): ProjectionDrawing 
     // its own LETTER_STEP slot so adjacent letters keep the app's breathing
     // room instead of crowding like they did at raw character steps, and the
     // outermost letter's ink touches the bond end like everywhere else.
-    elements.push({ kind: "line", x1: spineX - ARM, y1: y, x2: spineX + ARM, y2: y })
+    elements.push({
+      kind: "line",
+      x1: spineX - ARM,
+      y1: y,
+      x2: spineX + ARM,
+      y2: y,
+      diffKey: semanticClass(
+        atomClass(slot.center.atomIdx),
+        bondClass(slot.center.atomIdx, slot.center.ohAtomIdx, bonds),
+      ),
+    })
     const ohLeft = slot.center.ohSide === "left"
     if (ohLeft) {
       const bondEndX = spineX - ARM - LEFT_BOND_LABEL_GAP
@@ -653,6 +743,7 @@ export function drawFischer(recognition: FischerRecognition): ProjectionDrawing 
         text: "H",
         anchor: "start",
         fill: ATOM_COLOR_NEUTRAL,
+        diffKey: atomClass(slot.center.ohAtomIdx),
       })
       elements.push({
         kind: "text",
@@ -661,6 +752,7 @@ export function drawFischer(recognition: FischerRecognition): ProjectionDrawing 
         text: "O",
         anchor: "start",
         fill: ATOM_COLOR_OXYGEN,
+        diffKey: atomClass(slot.center.ohAtomIdx),
       })
     } else {
       const ox = spineX + ARM + BOND_LABEL_GAP
@@ -671,6 +763,7 @@ export function drawFischer(recognition: FischerRecognition): ProjectionDrawing 
         text: "O",
         anchor: "start",
         fill: ATOM_COLOR_OXYGEN,
+        diffKey: atomClass(slot.center.ohAtomIdx),
       })
       elements.push({
         kind: "text",
@@ -679,6 +772,7 @@ export function drawFischer(recognition: FischerRecognition): ProjectionDrawing 
         text: "H",
         anchor: "start",
         fill: ATOM_COLOR_NEUTRAL,
+        diffKey: atomClass(slot.center.ohAtomIdx),
       })
     }
     elements.push({
@@ -688,6 +782,7 @@ export function drawFischer(recognition: FischerRecognition): ProjectionDrawing 
       text: "H",
       anchor: "start",
       fill: ATOM_COLOR_NEUTRAL,
+      diffKey: atomClass(slot.center.atomIdx),
     })
   })
 
@@ -696,7 +791,18 @@ export function drawFischer(recognition: FischerRecognition): ProjectionDrawing 
     const upperY = index * SPINE_STEP + bodyOf(recognition.slots[index])
     const lowerY = (index + 1) * SPINE_STEP - bodyOf(recognition.slots[index + 1])
     if (lowerY - upperY > 1) {
-      elements.push({ kind: "line", x1: spineX, y1: upperY, x2: spineX, y2: lowerY })
+      elements.push({
+        kind: "line",
+        x1: spineX,
+        y1: upperY,
+        x2: spineX,
+        y2: lowerY,
+        diffKey: bondClass(
+          slotCarbon(recognition.slots[index]),
+          slotCarbon(recognition.slots[index + 1]),
+          bonds,
+        ),
+      })
     }
   }
 

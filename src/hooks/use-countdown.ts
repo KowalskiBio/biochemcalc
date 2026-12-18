@@ -14,8 +14,20 @@ export function useCountdown(deadlineMs: number | undefined) {
 
   useEffect(() => {
     if (deadlineMs == null) return
-    const id = window.setInterval(() => setNow(Date.now()), 1000)
-    return () => window.clearInterval(id)
+    // Re-read the real clock on every tick rather than decrementing, and
+    // catch up immediately when a backgrounded tab becomes visible again:
+    // mobile browsers pause intervals entirely, and a tick landing after a
+    // test's grace window would turn a late auto-submit into lost answers.
+    const update = () => setNow(Date.now())
+    update()
+    const id = window.setInterval(update, 1000)
+    document.addEventListener("visibilitychange", update)
+    window.addEventListener("focus", update)
+    return () => {
+      window.clearInterval(id)
+      document.removeEventListener("visibilitychange", update)
+      window.removeEventListener("focus", update)
+    }
   }, [deadlineMs])
 
   return useMemo(() => {

@@ -3,6 +3,11 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { Link, useSearchParams } from "react-router-dom"
 
 import { BiomoleculeReportQuestionDialog } from "@/components/biomolecules/report-question-dialog"
+import {
+  autopsyPairFor,
+  autopsyUsesDifferenceColours,
+  StructureAutopsy,
+} from "@/components/biomolecules/structure-autopsy"
 import { Button } from "@/components/ui/button"
 import { Card, CardContent } from "@/components/ui/card"
 import { Input } from "@/components/ui/input"
@@ -39,7 +44,7 @@ const quizStrings = cs.biomolekuly.quiz
 const streakStrings = cs.streak
 
 const FOCUS_RING_CLASS =
-  "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2"
+  "focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2"
 
 function formatMinutesSeconds(totalSeconds: number): string {
   const minutes = Math.floor(totalSeconds / 60)
@@ -562,6 +567,12 @@ export function BiomoleculesStreakPage({ kind }: { kind: BiomoleculeStreakKind }
   if (!question || !round) {
     return null
   }
+  const selectedOption = question.options.find((option) => option.key === selectedKey)
+  const correctOption = question.options.find((option) => option.correct)
+  const autopsy =
+    failed && !master
+      ? autopsyPairFor(question, selectedOption, correctOption, round.config.molecules)
+      : null
 
   // The dialog collects only the message; this callback freezes the snapshot
   // of the question on screen (the streak serves one at a time) and posts it.
@@ -639,6 +650,18 @@ export function BiomoleculesStreakPage({ kind }: { kind: BiomoleculeStreakKind }
             onSubmit={submitOpenAnswer}
           />
         </div>
+      ) : autopsy ? (
+        <StructureAutopsy
+          selected={autopsy.selected}
+          correct={autopsy.correct}
+          selectedName={optionLabel(round.config.molecules, autopsy.selected)}
+          correctName={optionLabel(round.config.molecules, autopsy.correct)}
+          differenceColours={autopsyUsesDifferenceColours(
+            question,
+            round.config.molecules,
+            categories,
+          )}
+        />
       ) : (
         <div
           className={cn(
@@ -673,6 +696,14 @@ export function BiomoleculesStreakPage({ kind }: { kind: BiomoleculeStreakKind }
                 ? streakStrings.failedMessageImmediate
                 : streakStrings.failedMessage}
             </p>
+            {!master && selectedOption && !autopsy && (
+              <p className="text-sm text-muted-foreground">
+                {quizStrings.yourAnswerWas.replace(
+                  "{answer}",
+                  stripRichMarkup(optionLabel(round.config.molecules, selectedOption)),
+                )}
+              </p>
+            )}
             {master && (
               <p className="text-sm text-muted-foreground">
                 {quizStrings.correctAnswerWas.replace(

@@ -71,7 +71,7 @@ function moleculeCountLabel(count: number): string {
 }
 
 const FOCUS_RING_CLASS =
-  "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2"
+  "focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2"
 
 /** Radix Select can't use an empty string as a value – sentinel for "no topic". */
 const NO_TOPIC_VALUE = "none"

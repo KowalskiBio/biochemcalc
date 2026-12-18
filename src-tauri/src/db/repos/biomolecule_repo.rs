@@ -212,7 +212,7 @@ impl BiomoleculeRepo {
         Ok(molecules
             .into_iter()
             .map(
-                |(id, category_slug, slug, name, smiles, position, projection, haworth, fischer, updated_at)| BiomoleculeInfo {
+                |(
                     id,
                     category_slug,
                     slug,
@@ -222,7 +222,21 @@ impl BiomoleculeRepo {
                     projection,
                     haworth,
                     fischer,
-                    traits: traits_by_molecule.remove(&id).unwrap_or_default().into_iter()
+                    updated_at,
+                )| BiomoleculeInfo {
+                    id,
+                    category_slug,
+                    slug,
+                    name,
+                    smiles,
+                    position,
+                    projection,
+                    haworth,
+                    fischer,
+                    traits: traits_by_molecule
+                        .remove(&id)
+                        .unwrap_or_default()
+                        .into_iter()
                         .collect(),
                     updated_at,
                 },
@@ -358,9 +372,11 @@ impl BiomoleculeRepo {
     /// Display name of a topic for the history log (None when absent).
     pub fn topic_name(conn: &Connection, slug: &str) -> Result<Option<String>, DbError> {
         let name = conn
-            .query_row("SELECT name FROM biomolecule_topics WHERE slug = ?1", params![slug], |row| {
-                row.get(0)
-            })
+            .query_row(
+                "SELECT name FROM biomolecule_topics WHERE slug = ?1",
+                params![slug],
+                |row| row.get(0),
+            )
             .optional()?;
         Ok(name)
     }
@@ -390,9 +406,11 @@ impl BiomoleculeRepo {
 
     pub fn molecule_name(conn: &Connection, id: &Uuid) -> Result<Option<String>, DbError> {
         let name = conn
-            .query_row("SELECT name FROM biomolecules WHERE id = ?1", params![id], |row| {
-                row.get(0)
-            })
+            .query_row(
+                "SELECT name FROM biomolecules WHERE id = ?1",
+                params![id],
+                |row| row.get(0),
+            )
             .optional()?;
         Ok(name)
     }
@@ -599,7 +617,16 @@ impl BiomoleculeRepo {
              SET name = ?2, smiles = ?3, projection = ?4, haworth = ?5, fischer = ?6,
                  updated_at = ?7, updated_by = ?8
              WHERE id = ?1",
-            params![id, name, smiles, projection, haworth as i64, fischer as i64, Utc::now().to_rfc3339(), updated_by],
+            params![
+                id,
+                name,
+                smiles,
+                projection,
+                haworth as i64,
+                fischer as i64,
+                Utc::now().to_rfc3339(),
+                updated_by
+            ],
         )?;
         if changed == 0 {
             return Err(DbError::NotFound(format!("Molecule {id} not found")));

@@ -2,6 +2,7 @@ import { AlertTriangle, ArrowLeft } from "lucide-react"
 import { useCallback, useEffect, useRef, useState } from "react"
 import { Link, useLocation, useNavigate, useParams } from "react-router-dom"
 
+import { PeptideExportMenu } from "@/components/peptidovka/peptide-export-menu"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { StructureView } from "@/components/ui/structure-view"
@@ -495,6 +496,14 @@ export function PeptidovkaTestRunPage() {
             maxWidth={640}
             title={peptidovkaStrings.structureLabel}
             className="max-w-full !h-auto [&>svg]:h-auto [&>svg]:max-w-full"
+          />
+        </div>
+        <div className="flex justify-center pt-1">
+          <PeptideExportMenu
+            smiles={structure.smiles}
+            orientationDeg={nLeftDeg(structure.smiles, structure.nIndex)}
+            monochrome={test.monochrome}
+            fileName={`peptid-${index + 1}`}
           />
         </div>
       </div>

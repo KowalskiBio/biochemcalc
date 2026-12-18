@@ -15,13 +15,13 @@
 use crate::commands::generation::load_template_dependencies;
 use crate::commands::test_session::TEST_POINT_VALUE_BANDS;
 use crate::db::repos::{
-    ConstantRepo, LeaderboardRow, PracticeAttemptRecord, PracticeRepo, StreakRunRepo,
+    ConstantRepo, LeaderboardRow, LearningRepo, PracticeAttemptRecord, PracticeRepo, StreakRunRepo,
     TemplateDecoyRepo, TemplateRepo, TestSessionRepo,
 };
 use crate::db::DbError;
 use crate::engine::answer_targets::{apply_result_units, extract_target_symbols};
 use crate::engine::generator::generate_variant_with_targets;
-use crate::models::{AnswerField, TemplateMode, TestKind, Variant};
+use crate::models::{AnswerField, Section, TemplateMode, TestKind, Variant};
 use chrono::{Duration, Utc};
 use rand::rngs::StdRng;
 use rand::{RngExt, SeedableRng};
@@ -70,6 +70,12 @@ pub struct NextQuestionPayload {
     /// from every set at the topic/difficulty, the original behavior.
     #[serde(default)]
     pub set_id: Option<Uuid>,
+    /// Force this exact template — the mastery review queue reopens one
+    /// due template at a time. Validated to belong to the chosen topic and
+    /// difficulty; `None` (every request before this field existed) keeps
+    /// the random draw.
+    #[serde(default)]
+    pub template_id: Option<Uuid>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -196,19 +202,39 @@ pub struct PracticeQuestion {
     pub force_scientific: bool,
 }
 
-/// The verdict, returned once and only once per attempt.
+/// The verdict, returned once and only once per attempt. Deliberately
+/// carries no correct values, correct option, or formula: a student learns
+/// *that* their answer was wrong (and which of their own answers were), not
+/// what the answer should have been — the teacher's explanation, when one
+/// is written, is the only solution text ever served.
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PracticeAnswerResult {
     pub correct: bool,
     pub point_value: u8,
-    /// Closed mode: which option was right.
-    pub correct_option: Option<u8>,
-    /// Closed mode: the "alternace" option, if the template has one — also
-    /// graded correct, and highlighted alongside `correct_option`.
-    pub alternate_option: Option<u8>,
-    /// What the answer should have been, one entry per answer slot.
+    /// One verdict per answer slot: which of the student's own answers were
+    /// right. Open questions grade slot by slot; a closed question is
+    /// decided by one choice, so it carries a single entry matching
+    /// `correct`. Indexed like `PracticeQuestion::answer_slots` for open
+    /// questions.
+    pub slot_results: Vec<PracticeSlotResult>,
+    /// The teacher-authored explanation for this question. Absent (not just
+    /// empty) when the teacher has not written one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub explanation: Option<String>,
+    /// Legacy field, always empty. Bundles cached before the student-safe
+    /// feedback change read `result.correctAnswers.length` unconditionally
+    /// and would crash on a missing array; an empty array degrades them to
+    /// a blank line instead. It must never carry values again.
     pub correct_answers: Vec<PracticeCorrectAnswer>,
+}
+
+/// The verdict for one answer slot. Deliberately boolean only: the numeric
+/// answer itself never leaves the server.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PracticeSlotResult {
+    pub correct: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -353,6 +379,16 @@ pub fn do_next_question(
     )?;
     if let Some(wanted) = payload.mode {
         template_ids.retain(|(_, mode)| *mode == wanted);
+    }
+    if let Some(forced) = payload.template_id {
+        // A review request must only ever serve the template it asked for:
+        // silently falling back to a random draw would defeat the queue.
+        template_ids.retain(|(id, _)| *id == forced);
+        if template_ids.is_empty() {
+            return Err(DbError::NotFound(
+                "Tato otázka už v tomto tématu a obtížnosti není".into(),
+            ));
+        }
     }
     if template_ids.is_empty() {
         return Err(DbError::NotFound(
@@ -591,7 +627,12 @@ pub fn do_submit_answer(
             }
             if let Some(limit) = session.time_limit_seconds {
                 let deadline = session.started_at + Duration::seconds(limit as i64);
-                if Utc::now() > deadline {
+                // A short grace keeps a client that submitted at (or just
+                // before) the deadline from losing work to network latency;
+                // a stale page opened minutes later still cannot score.
+                if Utc::now()
+                    > deadline + Duration::seconds(super::test_session::SUBMIT_GRACE_SECONDS)
+                {
                     return Err(DbError::Validation("Čas na test už vypršel".into()));
                 }
             }
@@ -610,22 +651,49 @@ pub fn do_submit_answer(
         }
     }
 
-    let correct = match attempt.mode {
+    let (correct, slot_results) = match attempt.mode {
         TemplateMode::Closed => {
             let selected = payload
                 .selected_option
                 .ok_or_else(|| DbError::Validation("Vyberte jednu z možností".into()))?;
-            Some(selected) == attempt.correct_option
+            let correct = Some(selected) == attempt.correct_option
                 || (attempt.alternate_option.is_some()
-                    && Some(selected) == attempt.alternate_option)
+                    && Some(selected) == attempt.alternate_option);
+            // One choice decides every slot of a closed question, so the
+            // per-slot diagnosis is a single entry rather than one per slot.
+            (correct, vec![PracticeSlotResult { correct }])
         }
         TemplateMode::Open => {
             let answers = payload.answers.as_deref().unwrap_or(&[]);
-            grade_open(&attempt, answers)?
+            let slots = grade_open_slots(&attempt, answers)?;
+            let correct = slots.iter().all(|&slot| slot);
+            (
+                correct,
+                slots
+                    .into_iter()
+                    .map(|correct| PracticeSlotResult { correct })
+                    .collect(),
+            )
         }
     };
 
     PracticeRepo::mark_answered(conn, &attempt.id, correct)?;
+
+    // Feed the cross-session mastery queue: one item per question template,
+    // so spaced repetition reopens the same material (not the same numbers).
+    // Practice, test, and streak answers all count. A queue failure must
+    // never fail the already-graded answer, so it is logged and swallowed.
+    if let Err(error) = LearningRepo::record_answer(
+        conn,
+        user_id,
+        Section::Calculations.as_str(),
+        &format!("template:{}", attempt.template_id),
+        &serde_json::json!({ "topicId": attempt.topic_id, "pointValue": attempt.point_value }),
+        correct,
+        &Utc::now().to_rfc3339(),
+    ) {
+        eprintln!("learning queue: record failed: {error}");
+    }
 
     if let Some(run_id) = attempt.streak_run_id {
         if correct {
@@ -635,16 +703,33 @@ pub fn do_submit_answer(
         }
     }
 
+    // The explanation travels with the verdict so the student sees the
+    // teacher's feedback immediately — and it is the *only* solution text
+    // the response carries. A missing template (deleted after the attempt
+    // was served) must not fail an already-graded answer, so it degrades
+    // to "no explanation".
+    let explanation = TemplateRepo::get_by_id(conn, &attempt.template_id)
+        .ok()
+        .map(|template| template.explanation_text)
+        .filter(|text| !text.trim().is_empty());
+
     Ok(PracticeAnswerResult {
         correct,
         point_value: attempt.point_value,
-        correct_option: attempt.correct_option,
-        alternate_option: attempt.alternate_option,
-        correct_answers: correct_answers(&attempt),
+        slot_results,
+        explanation,
+        correct_answers: Vec::new(),
     })
 }
 
-fn grade_open(attempt: &PracticeAttemptRecord, answers: &[f64]) -> Result<bool, DbError> {
+/// Grade an open answer slot by slot. The overall verdict is `all(...)`;
+/// the per-slot booleans are what the student sees, so a multi-answer
+/// question can point at the field they got wrong without revealing any
+/// value. A wrong slot count stays a hard error, exactly as before.
+fn grade_open_slots(
+    attempt: &PracticeAttemptRecord,
+    answers: &[f64],
+) -> Result<Vec<bool>, DbError> {
     let expected = attempt
         .answers_data
         .as_ref()
@@ -659,17 +744,19 @@ fn grade_open(attempt: &PracticeAttemptRecord, answers: &[f64]) -> Result<bool, 
     }
 
     match attempt.answers_data.as_ref() {
-        Some(fields) if !fields.is_empty() => {
-            Ok(fields.iter().zip(answers).all(|(field, answer)| {
+        Some(fields) if !fields.is_empty() => Ok(fields
+            .iter()
+            .zip(answers)
+            .map(|(field, answer)| {
                 within(*answer, field.value, field.interval_lo, field.interval_hi)
-            }))
-        }
-        _ => Ok(within(
+            })
+            .collect()),
+        _ => Ok(vec![within(
             answers[0],
             attempt.correct_answer,
             attempt.interval_lo,
             attempt.interval_hi,
-        )),
+        )]),
     }
 }
 
@@ -1027,6 +1114,7 @@ mod tests {
                     point_value: 2,
                     mode: None,
                     set_id: None,
+                    template_id: None,
                 },
             )
             .expect("serve question");
@@ -1052,6 +1140,7 @@ mod tests {
                 point_value: 3,
                 mode: None,
                 set_id: None,
+                template_id: None,
             },
         )
         .expect("serve question");
@@ -1099,6 +1188,7 @@ mod tests {
                     point_value: 3,
                     mode: None,
                     set_id: None,
+                    template_id: None,
                 },
             );
         }
@@ -1147,6 +1237,7 @@ mod tests {
                     point_value: 2,
                     mode: None,
                     set_id: None,
+                    template_id: None,
                 },
             )
             .expect("serve question");
@@ -1198,6 +1289,7 @@ mod tests {
                 point_value: 2,
                 mode: None,
                 set_id: None,
+                template_id: None,
             },
         )
         .expect("serve question");
@@ -1226,12 +1318,107 @@ mod tests {
         };
         let result = do_submit_answer(&conn, &student, &wrong).expect("grade");
         assert!(!result.correct);
-        assert_eq!(result.correct_answers.len(), 1);
+        // Student-safe: a wrong verdict explains, it never reveals.
+        assert!(result.correct_answers.is_empty());
+        assert!(result.explanation.is_none());
+        assert_eq!(
+            result.slot_results,
+            vec![PracticeSlotResult { correct: false }]
+        );
+        let wire = serde_json::to_value(&result).expect("serialize verdict");
+        assert!(wire.get("correctOption").is_none());
+        assert!(wire.get("alternateOption").is_none());
 
         let board = do_leaderboard(&conn).expect("leaderboard");
         let me = board.iter().find(|r| r.username == "student").expect("me");
         assert_eq!(me.correct_count, 12, "the wrong answer must not score");
         assert_eq!(me.answered_count, 13);
+    }
+
+    /// A multi-answer open question is diagnosed slot by slot, and the only
+    /// solution text a verdict may carry is the teacher's own explanation.
+    #[test]
+    fn an_open_verdict_diagnoses_each_slot_and_carries_only_the_teacher_explanation() {
+        let conn = setup_conn();
+        let topic_id = seed_topic(&conn, "Více odpovědí", 2);
+        let student = insert_student(&conn, "student");
+        let template_id = PracticeRepo::list_template_ids(&conn, &topic_id, 2, None)
+            .expect("band templates")[0]
+            .0;
+        conn.execute(
+            "UPDATE templates SET explanation_text = ?1 WHERE id = ?2",
+            rusqlite::params![
+                "Nejdřív spočítej látkové množství, pak hmotnost.",
+                template_id
+            ],
+        )
+        .expect("write explanation");
+
+        let field = |symbol: &str, value: f64| crate::models::AnswerField {
+            symbol: symbol.into(),
+            value,
+            unit: Some("g".into()),
+            numeric_options: None,
+            correct_option: None,
+            alternate_option: None,
+            interval_lo: Some(value - 0.05),
+            interval_hi: Some(value + 0.05),
+            option_sig_digits: None,
+        };
+        let attempt = PracticeAttemptRecord {
+            id: Uuid::new_v4(),
+            user_id: student,
+            template_id,
+            topic_id,
+            point_value: 2,
+            mode: TemplateMode::Open,
+            correct_answer: 4.0,
+            correct_option: None,
+            alternate_option: None,
+            interval_lo: None,
+            interval_hi: None,
+            answers_data: Some(vec![field("Y", 4.0), field("Z", 6.0)]),
+            assigned_values: std::collections::HashMap::new(),
+            assigned_strings: std::collections::HashMap::new(),
+            numeric_options: None,
+            option_sig_digits: None,
+            test_session_id: None,
+            position: None,
+            streak_run_id: None,
+        };
+        PracticeRepo::insert(&conn, &attempt).expect("insert attempt");
+
+        let result = do_submit_answer(
+            &conn,
+            &student,
+            &SubmitAnswerPayload {
+                attempt_id: attempt.id,
+                selected_option: None,
+                answers: Some(vec![4.0, 99.0]),
+            },
+        )
+        .expect("grade");
+
+        assert!(!result.correct);
+        assert_eq!(
+            result.slot_results,
+            vec![
+                PracticeSlotResult { correct: true },
+                PracticeSlotResult { correct: false }
+            ],
+            "the student learns which of their own fields was wrong"
+        );
+        assert_eq!(
+            result.explanation.as_deref(),
+            Some("Nejdřív spočítej látkové množství, pak hmotnost.")
+        );
+        assert!(result.correct_answers.is_empty());
+        let wire = serde_json::to_value(&result).expect("serialize verdict");
+        assert_eq!(
+            wire["slotResults"],
+            serde_json::json!([{"correct": true}, {"correct": false}])
+        );
+        assert!(wire.get("correctAnswers") == Some(&serde_json::json!([])));
     }
 
     /// An "alternace" formula's value becomes a second correct closed-mode
@@ -1253,6 +1440,7 @@ mod tests {
                     point_value: 2,
                     mode: None,
                     set_id: None,
+                    template_id: None,
                 },
             )
             .expect("serve question");
@@ -1282,7 +1470,12 @@ mod tests {
                 result.correct,
                 "selecting the alternate option should score as correct"
             );
-            assert_eq!(result.alternate_option, Some(alt_index as u8 + 1));
+            assert_eq!(
+                result.slot_results,
+                vec![PracticeSlotResult { correct: true }],
+                "the alternate choice is a single correct slot verdict"
+            );
+            assert!(result.correct_answers.is_empty());
             graded_the_alternate = true;
         }
 
@@ -1306,6 +1499,7 @@ mod tests {
                 point_value: 2,
                 mode: None,
                 set_id: None,
+                template_id: None,
             },
         )
         .expect("serve question");
@@ -1340,6 +1534,7 @@ mod tests {
                 point_value: 2,
                 mode: Some(TemplateMode::Closed),
                 set_id: None,
+                template_id: None,
             },
         )
         .expect("closed mode is available");
@@ -1353,6 +1548,7 @@ mod tests {
                 point_value: 2,
                 mode: Some(TemplateMode::Open),
                 set_id: None,
+                template_id: None,
             },
         );
         assert!(
@@ -1420,6 +1616,7 @@ mod tests {
                     point_value: 2,
                     mode: None,
                     set_id: Some(sets[0].id),
+                    template_id: None,
                 },
             )
             .expect("serve question restricted to set A");
@@ -1460,6 +1657,7 @@ mod tests {
                 point_value: 2,
                 mode: None,
                 set_id: None,
+                template_id: None,
             },
         );
         assert!(matches!(result, Err(DbError::NotFound(_))));

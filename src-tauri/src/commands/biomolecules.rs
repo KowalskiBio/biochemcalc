@@ -9,6 +9,10 @@
 //! so recorded scores are only sanity-checked — and the recorded scope must
 //! reference an existing category or topic (or the all-ungrouped sentinel).
 
+use crate::db::repos::activity_stats_repo::{
+    practice_activity_stats, ActivityGroupRow, ActivityUserRow, PeptidovkaGroupRow,
+    PeptidovkaUserRow,
+};
 use crate::db::repos::biomolecule_repo::{
     BiomoleculeData, CategoryField, MoleculeRelocation, TopicField,
 };
@@ -1121,6 +1125,10 @@ pub fn do_reorder_molecules(
 #[serde(rename_all = "camelCase")]
 pub struct RecordQuizResultPayload {
     pub category_id: String,
+    /// `"category"`, `"topic"` or `"all"`. Older clients omit it; the
+    /// server keeps their historical category-first resolution.
+    #[serde(default)]
+    pub scope_kind: Option<String>,
     pub correct_count: i64,
     pub total_count: i64,
     /// Quiz difficulty: `"easy"` or `"hard"`.
@@ -1146,10 +1154,277 @@ pub struct BiomoleculeLeaderboardEntry {
     pub points: i64,
 }
 
+#[derive(Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct ActivityStatsPayload {
+    /// One of 30, 90 or 365; omitted/null means all recorded history.
+    pub days: Option<u32>,
+}
+
+#[derive(Debug, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ActivityTotalsView {
+    pub sessions: i64,
+    pub students: i64,
+    pub answered: i64,
+    pub correct: i64,
+}
+
+#[derive(Debug, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ActivityUserView {
+    pub user_id: String,
+    pub username: String,
+    pub sessions: i64,
+    pub answered: i64,
+    pub correct: i64,
+}
+
+#[derive(Debug, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ActivityGroupView {
+    pub key: String,
+    pub sessions: i64,
+    pub answered: i64,
+    pub correct: i64,
+}
+
+#[derive(Debug, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PeptidovkaTotalsView {
+    pub sessions: i64,
+    pub students: i64,
+    pub solved: i64,
+    pub total_seconds: f64,
+}
+
+#[derive(Debug, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PeptidovkaUserView {
+    pub user_id: String,
+    pub username: String,
+    pub sessions: i64,
+    pub solved: i64,
+    pub total_seconds: f64,
+}
+
+#[derive(Debug, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PeptidovkaGroupView {
+    pub key: String,
+    pub sessions: i64,
+    pub solved: i64,
+    pub total_seconds: f64,
+}
+
+#[derive(Debug, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BiomoleculePracticeStatsView {
+    #[serde(flatten)]
+    pub totals: ActivityTotalsView,
+    pub by_user: Vec<ActivityUserView>,
+    pub by_scope: Vec<ActivityGroupView>,
+    pub by_mode: Vec<ActivityGroupView>,
+}
+
+#[derive(Debug, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PeptidovkaPracticeStatsView {
+    #[serde(flatten)]
+    pub totals: PeptidovkaTotalsView,
+    pub by_user: Vec<PeptidovkaUserView>,
+    pub by_mode: Vec<PeptidovkaGroupView>,
+}
+
+#[derive(Debug, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PracticeActivityStatsView {
+    pub server_now: String,
+    pub biomolecules: BiomoleculePracticeStatsView,
+    pub peptidovka: PeptidovkaPracticeStatsView,
+}
+
+fn activity_user_view(row: ActivityUserRow) -> ActivityUserView {
+    ActivityUserView {
+        user_id: row.user_id.to_string(),
+        username: row.username,
+        sessions: row.sessions,
+        answered: row.answered,
+        correct: row.correct,
+    }
+}
+
+fn activity_group_view(row: ActivityGroupRow) -> ActivityGroupView {
+    ActivityGroupView {
+        key: row.key,
+        sessions: row.sessions,
+        answered: row.answered,
+        correct: row.correct,
+    }
+}
+
+fn peptidovka_user_view(row: PeptidovkaUserRow) -> PeptidovkaUserView {
+    PeptidovkaUserView {
+        user_id: row.user_id.to_string(),
+        username: row.username,
+        sessions: row.sessions,
+        solved: row.solved,
+        total_seconds: row.total_seconds,
+    }
+}
+
+fn peptidovka_group_view(row: PeptidovkaGroupRow) -> PeptidovkaGroupView {
+    PeptidovkaGroupView {
+        key: row.key,
+        sessions: row.sessions,
+        solved: row.solved,
+        total_seconds: row.total_seconds,
+    }
+}
+
+fn activity_totals_for(rows: &[ActivityUserRow]) -> ActivityTotalsView {
+    ActivityTotalsView {
+        sessions: rows.iter().map(|row| row.sessions).sum(),
+        students: rows.len() as i64,
+        answered: rows.iter().map(|row| row.answered).sum(),
+        correct: rows.iter().map(|row| row.correct).sum(),
+    }
+}
+
+fn peptidovka_totals_for(rows: &[PeptidovkaUserRow]) -> PeptidovkaTotalsView {
+    PeptidovkaTotalsView {
+        sessions: rows.iter().map(|row| row.sessions).sum(),
+        students: rows.len() as i64,
+        solved: rows.iter().map(|row| row.solved).sum(),
+        total_seconds: rows.iter().map(|row| row.total_seconds).sum(),
+    }
+}
+
+/// Free-practice overview for the teacher statistics page. These aggregates
+/// come from client-graded leaderboard records and are intentionally returned
+/// separately from the server-seeded test attempts; callers must not present
+/// them as verified scores.
+pub fn do_activity_statistics(
+    conn: &Connection,
+    payload: &ActivityStatsPayload,
+) -> Result<PracticeActivityStatsView, DbError> {
+    if !matches!(payload.days, None | Some(30 | 90 | 365)) {
+        return Err(DbError::Validation("Invalid statistics range".into()));
+    }
+    let now = Utc::now();
+    let since = payload
+        .days
+        .map(|days| (now - chrono::Duration::days(i64::from(days))).to_rfc3339());
+    let stats = practice_activity_stats(conn, since.as_deref())?;
+    let biomolecule_totals = activity_totals_for(&stats.biomolecules.by_user);
+    let peptidovka_totals = peptidovka_totals_for(&stats.peptidovka.by_user);
+    let biomolecule_users: Vec<ActivityUserView> = stats
+        .biomolecules
+        .by_user
+        .into_iter()
+        .map(activity_user_view)
+        .collect();
+    let peptidovka_users: Vec<PeptidovkaUserView> = stats
+        .peptidovka
+        .by_user
+        .into_iter()
+        .map(peptidovka_user_view)
+        .collect();
+
+    Ok(PracticeActivityStatsView {
+        server_now: now.to_rfc3339(),
+        biomolecules: BiomoleculePracticeStatsView {
+            totals: biomolecule_totals,
+            by_user: biomolecule_users,
+            by_scope: stats
+                .biomolecules
+                .by_scope
+                .into_iter()
+                .map(activity_group_view)
+                .collect(),
+            by_mode: stats
+                .biomolecules
+                .by_mode
+                .into_iter()
+                .map(activity_group_view)
+                .collect(),
+        },
+        peptidovka: PeptidovkaPracticeStatsView {
+            totals: peptidovka_totals,
+            by_user: peptidovka_users,
+            by_mode: stats
+                .peptidovka
+                .by_mode
+                .into_iter()
+                .map(peptidovka_group_view)
+                .collect(),
+        },
+    })
+}
+
 /// Scope sentinel for a run over "all ungrouped/no-topic categories". Topic
 /// runs and this sentinel share the overall leaderboard total with category
 /// runs; the per-category board only matches the exact slug.
 const ALL_UNGROUPED_SCOPE: &str = "*";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum QuizScopeKind {
+    Category,
+    Topic,
+    All,
+}
+
+impl QuizScopeKind {
+    fn parse(raw: Option<&str>) -> Result<Option<Self>, DbError> {
+        let Some(raw) = raw else {
+            return Ok(None);
+        };
+        match raw.trim() {
+            "category" => Ok(Some(Self::Category)),
+            "topic" => Ok(Some(Self::Topic)),
+            "all" => Ok(Some(Self::All)),
+            _ => Err(DbError::Validation("Invalid quiz scope".into())),
+        }
+    }
+
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Category => "category",
+            Self::Topic => "topic",
+            Self::All => "all",
+        }
+    }
+}
+
+fn resolve_quiz_scope(
+    conn: &Connection,
+    scope: &str,
+    requested: Option<QuizScopeKind>,
+) -> Result<QuizScopeKind, DbError> {
+    if scope == ALL_UNGROUPED_SCOPE {
+        return match requested {
+            // `*` is unambiguous even for a client that predates scope kinds.
+            None | Some(QuizScopeKind::All) => Ok(QuizScopeKind::All),
+            Some(_) => Err(DbError::Validation(format!("Invalid category: {scope}"))),
+        };
+    }
+    if !is_valid_slug(scope) {
+        return Err(DbError::Validation(format!("Invalid category: {scope}")));
+    }
+
+    let category_exists = BiomoleculeRepo::category_exists(conn, scope)?;
+    let topic_exists = BiomoleculeRepo::topic_exists(conn, scope)?;
+    match requested {
+        Some(QuizScopeKind::Category) if category_exists => Ok(QuizScopeKind::Category),
+        Some(QuizScopeKind::Topic) if topic_exists => Ok(QuizScopeKind::Topic),
+        // Compatibility for clients built before scope kinds existed. This is
+        // the historical category-first behavior; rows already stored without
+        // a kind remain ambiguous and are not retroactively guessed.
+        None if category_exists => Ok(QuizScopeKind::Category),
+        None if topic_exists => Ok(QuizScopeKind::Topic),
+        Some(_) | None => Err(DbError::Validation(format!("Invalid category: {scope}"))),
+    }
+}
 
 /// Store the score of one finished quiz for the acting user. The quiz is
 /// graded client-side, so this can only sanity-check the numbers — and the
@@ -1161,18 +1436,8 @@ pub fn do_record_quiz_result(
     payload: RecordQuizResultPayload,
 ) -> Result<(), DbError> {
     let category_id = payload.category_id.trim();
-    let scope_valid = if category_id == ALL_UNGROUPED_SCOPE {
-        true
-    } else {
-        is_valid_slug(category_id)
-            && (BiomoleculeRepo::category_exists(conn, category_id)?
-                || BiomoleculeRepo::topic_exists(conn, category_id)?)
-    };
-    if !scope_valid {
-        return Err(DbError::Validation(format!(
-            "Invalid category: {category_id}"
-        )));
-    }
+    let requested_kind = QuizScopeKind::parse(payload.scope_kind.as_deref())?;
+    let scope_kind = resolve_quiz_scope(conn, category_id, requested_kind)?;
     if !(1..=MAX_QUIZ_QUESTIONS).contains(&payload.total_count)
         || !(0..=payload.total_count).contains(&payload.correct_count)
     {
@@ -1182,10 +1447,11 @@ pub fn do_record_quiz_result(
     if mode != "easy" && mode != "hard" {
         return Err(DbError::Validation(format!("Invalid mode: {mode}")));
     }
-    BiomoleculeQuizRepo::insert(
+    BiomoleculeQuizRepo::insert_with_scope(
         conn,
         user_id,
         category_id,
+        Some(scope_kind.as_str()),
         payload.correct_count,
         payload.total_count,
         mode,
@@ -3659,6 +3925,7 @@ mod tests {
                 &student,
                 RecordQuizResultPayload {
                     category_id: category.into(),
+                    scope_kind: None,
                     correct_count: correct,
                     total_count: total,
                     mode: "easy".into(),
@@ -3694,6 +3961,7 @@ mod tests {
                 &student,
                 RecordQuizResultPayload {
                     category_id: category.into(),
+                    scope_kind: None,
                     correct_count: 5,
                     total_count: 5,
                     mode: "easy".into(),
@@ -3714,6 +3982,120 @@ mod tests {
     }
 
     #[test]
+    fn activity_statistics_keep_same_slug_category_and_topic_scopes_apart() {
+        let conn = setup_conn();
+        let student = insert_student(&conn, "student");
+        let record = |scope: &str, scope_kind: &str, correct, total| {
+            do_record_quiz_result(
+                &conn,
+                &student,
+                RecordQuizResultPayload {
+                    category_id: scope.into(),
+                    scope_kind: Some(scope_kind.into()),
+                    correct_count: correct,
+                    total_count: total,
+                    mode: "easy".into(),
+                },
+            )
+            .expect("record quiz");
+        };
+
+        record("aminokyseliny", "category", 7, 10);
+        record("aminokyseliny", "topic", 4, 5);
+        record("*", "all", 1, 1);
+
+        let stats = do_activity_statistics(&conn, &ActivityStatsPayload { days: Some(30) })
+            .expect("activity stats");
+        assert_eq!(stats.biomolecules.totals.sessions, 3);
+        assert_eq!(stats.biomolecules.by_scope.len(), 3);
+        assert!(stats
+            .biomolecules
+            .by_scope
+            .iter()
+            .any(|row| row.key == "category:aminokyseliny" && row.answered == 10));
+        assert!(stats
+            .biomolecules
+            .by_scope
+            .iter()
+            .any(|row| row.key == "topic:aminokyseliny" && row.answered == 5));
+        assert!(stats
+            .biomolecules
+            .by_scope
+            .iter()
+            .any(|row| row.key == "all:*" && row.answered == 1));
+
+        assert!(matches!(
+            do_record_quiz_result(
+                &conn,
+                &student,
+                RecordQuizResultPayload {
+                    category_id: "aminokyseliny".into(),
+                    scope_kind: Some("all".into()),
+                    correct_count: 1,
+                    total_count: 1,
+                    mode: "easy".into(),
+                },
+            ),
+            Err(DbError::Validation(_))
+        ));
+
+        // Clients built before scope kinds keep the historical category-first
+        // resolution, including for a slug shared by both namespaces.
+        do_record_quiz_result(
+            &conn,
+            &student,
+            RecordQuizResultPayload {
+                category_id: "aminokyseliny".into(),
+                scope_kind: None,
+                correct_count: 2,
+                total_count: 3,
+                mode: "easy".into(),
+            },
+        )
+        .expect("legacy client result");
+        // A slug that only resolves as a topic still falls through to topic.
+        do_record_quiz_result(
+            &conn,
+            &student,
+            RecordQuizResultPayload {
+                category_id: "nukleove-kyseliny".into(),
+                scope_kind: None,
+                correct_count: 1,
+                total_count: 2,
+                mode: "easy".into(),
+            },
+        )
+        .expect("legacy topic result");
+        let stats = do_activity_statistics(&conn, &ActivityStatsPayload { days: Some(30) })
+            .expect("activity stats with legacy clients");
+        assert!(stats
+            .biomolecules
+            .by_scope
+            .iter()
+            .any(|row| row.key == "category:aminokyseliny" && row.answered == 13));
+        assert!(stats
+            .biomolecules
+            .by_scope
+            .iter()
+            .any(|row| row.key == "topic:nukleove-kyseliny" && row.answered == 2));
+
+        assert!(matches!(
+            do_record_quiz_result(
+                &conn,
+                &student,
+                RecordQuizResultPayload {
+                    category_id: "aminokyseliny".into(),
+                    scope_kind: Some(String::new()),
+                    correct_count: 1,
+                    total_count: 1,
+                    mode: "easy".into(),
+                },
+            ),
+            Err(DbError::Validation(_))
+        ));
+    }
+
+    #[test]
     fn leaderboard_sums_all_scopes_and_category_filter_excludes_them() {
         let conn = setup_conn();
         let student = insert_student(&conn, "student");
@@ -3723,6 +4105,7 @@ mod tests {
                 &student,
                 RecordQuizResultPayload {
                     category_id: category.into(),
+                    scope_kind: None,
                     correct_count: correct,
                     total_count: total,
                     mode: mode.into(),
@@ -3759,6 +4142,67 @@ mod tests {
         assert_eq!(aminokyseliny[0].answered_count, 10);
         assert_eq!(aminokyseliny[0].quiz_count, 1);
         assert_eq!(aminokyseliny[0].points, 7);
+    }
+
+    #[test]
+    fn activity_statistics_are_separate_client_reported_aggregates() {
+        let conn = setup_conn();
+        let student = insert_student(&conn, "student");
+
+        for (category, correct, total, mode) in [
+            ("aminokyseliny", 7, 10, "easy"),
+            ("dusikate-baze", 4, 5, "hard"),
+        ] {
+            do_record_quiz_result(
+                &conn,
+                &student,
+                RecordQuizResultPayload {
+                    category_id: category.into(),
+                    scope_kind: None,
+                    correct_count: correct,
+                    total_count: total,
+                    mode: mode.into(),
+                },
+            )
+            .expect("record quiz");
+        }
+        do_record_peptidovka_run(
+            &conn,
+            &student,
+            RecordPeptidovkaRunPayload {
+                mode: "ucen".into(),
+                correct_count: 3,
+                total_seconds: 20.0,
+            },
+        )
+        .expect("record run");
+
+        let stats = do_activity_statistics(&conn, &ActivityStatsPayload { days: Some(30) })
+            .expect("activity stats");
+        assert_eq!(stats.biomolecules.totals.sessions, 2);
+        assert_eq!(stats.biomolecules.totals.students, 1);
+        assert_eq!(stats.biomolecules.totals.answered, 15);
+        assert_eq!(stats.biomolecules.totals.correct, 11);
+        assert_eq!(stats.biomolecules.by_scope.len(), 2);
+        assert_eq!(stats.peptidovka.totals.sessions, 1);
+        assert_eq!(stats.peptidovka.totals.solved, 3);
+        assert_eq!(stats.peptidovka.totals.total_seconds, 20.0);
+
+        // The wire contract must stay camelCase for the frontend client.
+        let json = serde_json::to_value(&stats).expect("serialize");
+        assert!(json.get("serverNow").is_some());
+        assert!(json["biomolecules"].get("byUser").is_some());
+        assert!(json["peptidovka"]["byUser"][0]
+            .get("totalSeconds")
+            .is_some());
+        // Peptidovka deliberately exposes no fabricated attempt total/rate.
+        assert!(json["peptidovka"].get("answered").is_none());
+        assert!(json["peptidovka"].get("correct").is_none());
+
+        assert!(matches!(
+            do_activity_statistics(&conn, &ActivityStatsPayload { days: Some(7) }),
+            Err(DbError::Validation(_))
+        ));
     }
 
     #[test]
@@ -6019,7 +6463,10 @@ mod tests {
             bio[0].test.assigned_codes.is_none(),
             "the audience is teacher-only"
         );
-        assert!(bio[0].test.seed.is_none(), "students only get an attempt seed");
+        assert!(
+            bio[0].test.seed.is_none(),
+            "students only get an attempt seed"
+        );
 
         let pep = do_list_available_peptidovka_tests(&conn, &student).expect("pep list");
         assert_eq!(pep.len(), 1);
@@ -6028,6 +6475,9 @@ mod tests {
             pep[0].test.assigned_codes.is_none(),
             "the audience is teacher-only"
         );
-        assert!(pep[0].test.seed.is_none(), "students only get an attempt seed");
+        assert!(
+            pep[0].test.seed.is_none(),
+            "students only get an attempt seed"
+        );
     }
 }

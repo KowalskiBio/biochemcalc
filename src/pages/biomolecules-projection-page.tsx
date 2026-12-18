@@ -10,7 +10,7 @@ import { previewRecognition, type RecognitionVerdict } from "@/lib/molecules/ren
 import { cn } from "@/lib/utils"
 
 const FOCUS_RING_CLASS =
-  "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2"
+  "focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2"
 
 /** Same small-caps label the quiz/streak pages use above their picker groups. */
 function MicroLabel({ children }: { children: string }) {

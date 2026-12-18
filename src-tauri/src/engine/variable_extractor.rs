@@ -349,6 +349,7 @@ mod tests {
     }
 
     #[test]
+    #[allow(clippy::approx_constant)] // the test parses 3,14 literally, not PI
     fn czech_decimal_comma() {
         let vars = extract_variables("3,14");
         assert_eq!(vars.len(), 1);
@@ -406,6 +407,7 @@ mod tests {
     }
 
     #[test]
+    #[allow(clippy::approx_constant)] // the test parses 3,14 literally, not PI
     fn fixed_placeholder_with_decimal_comma() {
         let text = "Hodnota je [[x=3,14]] a [[y=2,5]]";
         let fixed = extract_fixed_placeholders(text);

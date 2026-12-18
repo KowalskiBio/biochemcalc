@@ -800,6 +800,8 @@ describe("nucleotide placement", () => {
     "C1=NC(=C2C(=N1)N(C=N2)[C@H]3[C@@H]([C@@H]([C@H](O3)COP(=O)(O)OP(=O)(O)OP(=O)(O)O)O)O)N"
   const PUBCHEM_AMP = "C1=NC(=C2C(=N1)N(C=N2)[C@H]3[C@@H]([C@@H]([C@H](O3)COP(=O)(O)O)O)O)N"
   const PUBCHEM_GMP = "C1=NC2=C(N1[C@H]3[C@@H]([C@@H]([C@H](O3)COP(=O)(O)O)O)O)N=C(NC2=O)N"
+  const PUBCHEM_INOSINE = "C1=NC2=C(N1[C@H]3[C@@H]([C@@H]([C@H](O3)CO)O)O)NC(=O)N=C2"
+  const INOSINE_REVERSED = "OC[C@H]1O[C@@H](N2C=NC3=C2NC(=O)N=C3)[C@H](O)[C@@H]1O"
   const PUBCHEM_CAMP = "C1[C@@H]2[C@H]([C@H]([C@@H](O2)N3C=NC4=C(N=CN=C43)N)O)OP(=O)(O1)O"
   const PUBCHEM_FADH2 =
     "CC1=CC2=C(C=C1C)N(C3=C(N2)C(=O)NC(=O)N3)C[C@@H]([C@@H]([C@@H](COP(=O)(O)OP(=O)(O)OC[C@@H]4[C@H]([C@H]([C@@H](O4)N5C=NC6=C(N=CN=C65)N)O)O)O)O)O"
@@ -884,6 +886,15 @@ describe("nucleotide placement", () => {
       return atom !== undefined && atom.element === "N" && atom.isAromatic
     })
     const glycosidicBase = new Set<number>()
+    // Aromatic rings may contain a carbonyl carbon that RDKit itself does
+    // not flag aromatic (inosine). Include the whole perceived ring, not only
+    // the individually aromatic atoms, or the purine frame loses that atom.
+    const aromaticRingMembers = new Set<number>()
+    for (const ring of pipeline.preprocessor.rings) {
+      if (ring.members.some((id) => pipeline.snapshot.atoms.get(id)?.isAromatic === true)) {
+        for (const id of ring.members) aromaticRingMembers.add(id)
+      }
+    }
     if (glycoRoot !== undefined) {
       const stack = [glycoRoot]
       const seen = new Set<number>([glycoRoot])
@@ -892,7 +903,11 @@ describe("nucleotide placement", () => {
         glycosidicBase.add(current)
         for (const next of pipeline.snapshot.adjacency.get(current) ?? []) {
           const atom = pipeline.snapshot.atoms.get(next)
-          if (!seen.has(next) && !sugarSet.has(next) && atom?.isAromatic === true) {
+          if (
+            !seen.has(next) &&
+            !sugarSet.has(next) &&
+            (atom?.isAromatic === true || aromaticRingMembers.has(next))
+          ) {
             seen.add(next)
             stack.push(next)
           }
@@ -923,6 +938,8 @@ describe("nucleotide placement", () => {
     ["AMP (kekulé)", AMP_KEKULE],
     ["GMP (PubChem)", PUBCHEM_GMP],
     ["GMP (kekulé)", GMP_KEKULE],
+    ["inosine (PubChem)", PUBCHEM_INOSINE],
+    ["inosine (reversed traversal)", INOSINE_REVERSED],
     ["FADH2 (adenine)", PUBCHEM_FADH2],
     ["acetyl-CoA", PUBCHEM_ACETYL_COA],
     ["cAMP", PUBCHEM_CAMP],
@@ -1110,6 +1127,8 @@ describe("nucleotide placement", () => {
     ["AMP (kekulé)", AMP_KEKULE],
     ["GMP (PubChem)", PUBCHEM_GMP],
     ["GMP (kekulé)", GMP_KEKULE],
+    ["inosine (PubChem)", PUBCHEM_INOSINE],
+    ["inosine (reversed traversal)", INOSINE_REVERSED],
     ["FADH2 (adenine)", PUBCHEM_FADH2],
     ["acetyl-CoA (adenine)", PUBCHEM_ACETYL_COA],
     ["cAMP", PUBCHEM_CAMP],
@@ -1268,6 +1287,19 @@ describe("nucleotide placement", () => {
       baseFrameOf(analyzeNucleotide(GMP_KEKULE, "GMP (kekulé)"), "GMP (kekulé)"),
       guanineReference,
       "GMP (kekulé)",
+    )
+
+    // Inosine: both traversals keep the same purine frame and its carbonyl
+    // stays in the collision-free canonical pose (the original #17 report).
+    const inosineReference = baseFrameOf(
+      analyzeNucleotide(PUBCHEM_INOSINE, "inosine (PubChem)"),
+      "inosine (PubChem)",
+    )
+    expect(inosineReference.length).toBe(9)
+    expectSameFrame(
+      baseFrameOf(analyzeNucleotide(INOSINE_REVERSED, "inosine (reversed)"), "inosine (reversed)"),
+      inosineReference,
+      "inosine (reversed traversal)",
     )
 
     // Pyrimidines: the reversed traversal draws the same pose, and the

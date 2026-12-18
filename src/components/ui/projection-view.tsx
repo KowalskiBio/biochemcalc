@@ -1,6 +1,7 @@
 import { useMemo } from "react"
 
 import { drawProjection, type ProjectionSpec } from "@/lib/molecules/render/projection"
+import type { ProjectionHighlight } from "@/lib/molecules/render/projection-diff"
 import { cn } from "@/lib/utils"
 
 export interface ProjectionViewProps {
@@ -25,6 +26,8 @@ export interface ProjectionViewProps {
    * ink across the whole depiction, projections included. Default false.
    */
   monochrome?: boolean
+  /** Grey shared projection elements and colour these semantic differences red. */
+  difference?: ProjectionHighlight
   /** Accessible name for the wrapper's `role="img"`. */
   ariaLabel: string
 }
@@ -52,6 +55,7 @@ export function ProjectionView({
   orientationDeg,
   mirror,
   monochrome = false,
+  difference,
   className,
   ariaLabel,
 }: ProjectionViewProps) {
@@ -77,8 +81,18 @@ export function ProjectionView({
         aria-hidden="true"
         className={cn("text-foreground", monochrome && "text-[#16281F] dark:text-[#FCFCF8]")}
       >
-        {drawing.elements.map((element, index) =>
-          element.kind === "line" ? (
+        {drawing.elements.map((element, index) => {
+          const different =
+            difference !== undefined &&
+            (difference.all === true ||
+              (element.diffKey !== undefined && difference.keys.has(element.diffKey)))
+          const comparisonClass =
+            difference === undefined
+              ? undefined
+              : different
+                ? "text-destructive"
+                : "text-muted-foreground"
+          return element.kind === "line" ? (
             <line
               // Element order is deterministic (pure projection), so an
               // indexed key never reorders under an unchanged spec.
@@ -90,6 +104,7 @@ export function ProjectionView({
               stroke="currentColor"
               strokeWidth={element.bold ? BOLD_STROKE_WIDTH : STROKE_WIDTH}
               strokeLinecap="round"
+              className={comparisonClass}
             />
           ) : (
             <text
@@ -100,11 +115,12 @@ export function ProjectionView({
               dominantBaseline="central"
               textAnchor={element.anchor ?? "middle"}
               fill="currentColor"
+              className={comparisonClass}
             >
               {element.text}
             </text>
-          ),
-        )}
+          )
+        })}
       </svg>
     </div>
   )

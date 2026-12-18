@@ -14,7 +14,7 @@
 // Requires `await ensureRdkit()` before calling.
 
 import { transformPoints } from "@/lib/molecules/orientation"
-import { prepareStructureRender } from "@/lib/molecules/render/haworth-rdkit"
+import { type HaworthOverlay, prepareStructureRender } from "@/lib/molecules/render/haworth-rdkit"
 import {
   drawWithNaturalSize,
   type Mol,
@@ -22,12 +22,15 @@ import {
   parseMol,
   snapshotFromMol,
 } from "@/lib/molecules/render/rdkit-engine"
+import type { StructureHighlight } from "@/lib/molecules/render/structure-diff"
 import {
   applyBoldFrontEdges,
+  applyComparisonTheme,
   applyCoordinationLines,
   applyOhLabelHints,
   applyTheme,
   centerIsolatedMetal,
+  comparisonColor,
   type FrontRingBond,
   type OhLabelHint,
   raiseAtomLetters,
@@ -70,6 +73,8 @@ export interface RenderStructureOptions {
    * Default true.
    */
   fischer?: boolean
+  /** Grey shared atom/bond indices and mark these differences red. */
+  difference?: StructureHighlight
 }
 
 export interface RenderedStructure {
@@ -142,7 +147,11 @@ export function renderStructure(
     return null
   }
 
-  applyTheme(host, options.theme, options.monochrome === true)
+  if (options.difference !== undefined) {
+    applyComparisonTheme(host, options.difference, options.theme)
+  } else {
+    applyTheme(host, options.theme, options.monochrome === true)
+  }
 
   if (recognized === "haworth" && prepared.overlay !== undefined) {
     // A mirrored sugar flips left/right, so the HO hints flip with it.
@@ -166,12 +175,47 @@ export function renderStructure(
     }
   }
 
+  if (options.difference !== undefined) {
+    // Reassert the comparison palette after overlays, then colour the
+    // classless Haworth polygons/caps from the ring atoms they represent.
+    applyComparisonTheme(host, options.difference, options.theme)
+    if (recognized === "haworth" && prepared.overlay !== undefined) {
+      applyHaworthComparison(host, prepared.overlay, options.difference, options.theme)
+    }
+  }
+
   // Letters are the read layer: after every decoration pass so nothing –
   // front-edge bands, seals, coordination lines, or a crossing bond – can
   // paint over a heteroatom glyph.
   raiseAtomLetters(host)
 
   return { svg: host, recognized }
+}
+
+function applyHaworthComparison(
+  svg: SVGSVGElement,
+  overlay: HaworthOverlay,
+  difference: StructureHighlight,
+  theme: "light" | "dark",
+): void {
+  const polygons = Array.from(svg.querySelectorAll("polygon.haworth-front-edge"))
+  const caps = Array.from(svg.querySelectorAll("circle.haworth-front-cap"))
+  polygons.forEach((polygon, group) => {
+    const bonds = overlay.frontRingBonds.slice(group * 3, group * 3 + 3)
+    const changed = bonds.some(
+      (bond) => difference.atoms.has(bond.a) || difference.atoms.has(bond.b),
+    )
+    polygon.setAttribute("fill", comparisonColor(theme, changed))
+
+    const cycle = overlay.cyclePositions?.[group]
+    const capAtoms = [cycle?.[0]?.id ?? bonds[0]?.a, cycle?.[3]?.id ?? bonds[2]?.b]
+    for (let end = 0; end < 2; end++) {
+      const atom = capAtoms[end]
+      const cap = caps[group * 2 + end]
+      if (atom === undefined || cap === undefined) continue
+      cap.setAttribute("fill", comparisonColor(theme, difference.atoms.has(atom)))
+    }
+  })
 }
 
 /** Mirror/rotate a molblock's atom coordinates, returning the patched block. */

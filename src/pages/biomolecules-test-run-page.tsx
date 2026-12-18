@@ -14,9 +14,9 @@ import type {
   QuizQuestion,
 } from "@/lib/molecules/quiz/question-generator"
 import {
-  generateTestSession,
+  generateTaggedTestSession,
   questionFingerprints,
-  tagTestQuestions,
+  questionFingerprintsMatch,
   testQuestionPool,
 } from "@/lib/molecules/test"
 import { autoSubmitMarginMs, formatCountdown, remainingTimeMs } from "@/lib/test-clock"
@@ -27,7 +27,7 @@ const testyStrings = cs.biomolekuly.testy
 const quizStrings = cs.biomolekuly.quiz
 
 const FOCUS_RING_CLASS =
-  "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2"
+  "focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2"
 
 /** The run state the page owns: one selected option key per question. */
 interface RunState {
@@ -287,8 +287,8 @@ export function BiomoleculesTestRunPage() {
   useEffect(() => {
     if (!loaded || test === null || attempt === null || prepared !== null) return
     if (attempt.submittedAt !== null) return // the redirect effect handles it
-    const questions = generateTestSession(test, attempt.seed, allMolecules)
-    if (questions === null || questions.length === 0) {
+    const tagged = generateTaggedTestSession(test, attempt.seed, allMolecules)
+    if (tagged === null || tagged.length === 0) {
       setPrepared({
         questions: [],
         fingerprints: [],
@@ -297,18 +297,14 @@ export function BiomoleculesTestRunPage() {
       })
       return
     }
-    const tagged = tagTestQuestions(questions, attempt.seed)
-    const fingerprints = questionFingerprints(
-      tagged,
-      testQuestionPool(test, allMolecules)?.molecules ?? [],
-    )
+    const pool = testQuestionPool(test, allMolecules)?.molecules ?? []
+    const fingerprints = questionFingerprints(tagged, pool)
     const stored = loadStoredProgress(attempt.attemptId)
     if (stored !== null) {
       const sameMaterial =
         stored.uids.length === tagged.length &&
-        stored.fingerprints.length === fingerprints.length &&
         stored.uids.every((uid, index) => uid === tagged[index]?.uid) &&
-        stored.fingerprints.every((fingerprint, index) => fingerprint === fingerprints[index])
+        questionFingerprintsMatch(stored.fingerprints, tagged, pool)
       if (!sameMaterial) {
         setPrepared({
           questions: tagged,

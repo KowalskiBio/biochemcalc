@@ -18,7 +18,7 @@ import { useUiStore } from "@/stores/ui-store"
 export const STUDENT_HOME_PATH = "/domu"
 
 /** Pages every section shows in its sidebar – they don't imply a section. */
-const SHARED_PATHS = [STUDENT_HOME_PATH, "/leaderboard", "/settings", "/help"]
+const SHARED_PATHS = [STUDENT_HOME_PATH, "/leaderboard", "/opakovani", "/settings", "/help"]
 
 export function allowedSections(access: SectionAccess): Section[] {
   return access === "both" ? ["calculations", "biomolecules"] : [access]

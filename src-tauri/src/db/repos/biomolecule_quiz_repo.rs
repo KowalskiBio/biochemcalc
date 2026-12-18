@@ -20,6 +20,8 @@ pub struct BiomoleculeLeaderboardRow {
 pub struct BiomoleculeQuizRepo;
 
 impl BiomoleculeQuizRepo {
+    /// Insert a legacy row with no scope namespace, as written before v70.
+    #[cfg(test)]
     pub fn insert(
         conn: &Connection,
         user_id: &Uuid,
@@ -28,14 +30,39 @@ impl BiomoleculeQuizRepo {
         total_count: i64,
         mode: &str,
     ) -> Result<(), DbError> {
+        Self::insert_with_scope(
+            conn,
+            user_id,
+            category_id,
+            None,
+            correct_count,
+            total_count,
+            mode,
+        )
+    }
+
+    /// Insert a result with its explicit scope namespace. `None` models rows
+    /// stored before v70; aggregation leaves them ambiguous instead of
+    /// guessing a category or topic.
+    pub fn insert_with_scope(
+        conn: &Connection,
+        user_id: &Uuid,
+        category_id: &str,
+        scope_kind: Option<&str>,
+        correct_count: i64,
+        total_count: i64,
+        mode: &str,
+    ) -> Result<(), DbError> {
         conn.execute(
             "INSERT INTO biomolecule_quiz_results
-                 (id, user_id, category_id, correct_count, total_count, mode, finished_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                 (id, user_id, category_id, scope_kind, correct_count, total_count,
+                  mode, finished_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
             params![
                 Uuid::new_v4(),
                 user_id,
                 category_id,
+                scope_kind,
                 correct_count,
                 total_count,
                 mode,

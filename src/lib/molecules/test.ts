@@ -21,6 +21,7 @@ import {
   type GenerateQuizConfig,
   generatableQuizTypes,
   generateQuizSession,
+  isQuizTargetEligible,
   type QuizMolecule,
   type QuizPair,
   type QuizQuestion,
@@ -164,7 +165,7 @@ export function enumerateTestPairs(
   const pairs: QuizPair[] = []
   for (const molecule of molecules) {
     for (const type of generatable) {
-      pairs.push({ molecule, type })
+      if (isQuizTargetEligible(type, molecule)) pairs.push({ molecule, type })
     }
   }
   return pairs
@@ -228,13 +229,28 @@ export function tagTestQuestions(questions: QuizQuestion[], attemptSeed: number)
 }
 
 /**
+ * Generate the exact batch used by both a live run and a reopened review.
+ * Keeping generation and UID tagging together prevents stored selections from
+ * becoming unmatchable on the review path.
+ */
+export function generateTaggedTestSession(
+  test: Pick<BiomoleculeTest, "categorySlugs" | "moleculeIds" | "questionTypes" | "questionCount">,
+  attemptSeed: number,
+  molecules: Biomolecule[],
+): QuizQuestion[] | null {
+  const questions = generateTestSession(test, attemptSeed, molecules)
+  return questions === null ? null : tagTestQuestions(questions, attemptSeed)
+}
+
+/**
  * Content hashes of a batch: everything the student reads (prompt, option
  * names, letters and structures) plus what counts as correct. `pool` is the
  * quiz pool (`testQuestionPool`), whose ids the options refer to.
  */
-export function questionFingerprints(
+function fingerprintBatch(
   questions: readonly QuizQuestion[],
   pool: readonly QuizMolecule[],
+  renderingFields: boolean,
 ): string[] {
   const byId = new Map(pool.map((molecule) => [molecule.id, molecule]))
   return questions.map((question) =>
@@ -245,6 +261,14 @@ export function questionFingerprints(
         question.prompt.text,
         question.prompt.smiles ?? "",
         question.prompt.predicate ?? "",
+        ...(renderingFields
+          ? [
+              question.prompt.orientationDeg ?? 0,
+              question.prompt.projection ?? null,
+              question.prompt.haworth ?? true,
+              question.prompt.fischer ?? true,
+            ]
+          : []),
         question.options.map((option) => [
           option.key,
           option.correct,
@@ -252,9 +276,45 @@ export function questionFingerprints(
           option.smiles ?? "",
           byId.get(option.moleculeId)?.name ?? "",
           byId.get(option.moleculeId)?.oneLetter ?? "",
+          ...(renderingFields
+            ? [
+                option.orientationDeg ?? 0,
+                option.projection ?? null,
+                option.haworth ?? true,
+                option.fischer ?? true,
+              ]
+            : []),
         ]),
       ]),
     ),
+  )
+}
+
+export function questionFingerprints(
+  questions: readonly QuizQuestion[],
+  pool: readonly QuizMolecule[],
+): string[] {
+  return fingerprintBatch(questions, pool, true)
+}
+
+/** Pre-rendering-field hashes, accepted only to keep older attempts reviewable. */
+function legacyQuestionFingerprints(
+  questions: readonly QuizQuestion[],
+  pool: readonly QuizMolecule[],
+): string[] {
+  return fingerprintBatch(questions, pool, false)
+}
+
+/** True when a stored batch matches either the current or legacy content hash. */
+export function questionFingerprintsMatch(
+  stored: readonly string[],
+  questions: readonly QuizQuestion[],
+  pool: readonly QuizMolecule[],
+): boolean {
+  const same = (expected: readonly string[]) =>
+    stored.length === expected.length && stored.every((value, index) => value === expected[index])
+  return (
+    same(questionFingerprints(questions, pool)) || same(legacyQuestionFingerprints(questions, pool))
   )
 }
 
@@ -291,12 +351,18 @@ export function regradeTestAttempt(
   const questions = tagTestQuestions(generated, attemptSeed)
   const pool = testQuestionPool(test, molecules)?.molecules ?? []
   const fingerprints = questionFingerprints(questions, pool)
+  const legacyFingerprints = legacyQuestionFingerprints(questions, pool)
   if (answers.length !== questions.length || stored.length !== questions.length) return null
 
   const rows: RegradedTest["rows"] = []
   for (const [index, question] of questions.entries()) {
     const answer = answers[index] as { uid?: unknown; selectedKey?: unknown } | null
-    if (answer?.uid !== question.uid || stored[index] !== fingerprints[index]) return null
+    if (
+      answer?.uid !== question.uid ||
+      (stored[index] !== fingerprints[index] && stored[index] !== legacyFingerprints[index])
+    ) {
+      return null
+    }
     const selectedKey = typeof answer?.selectedKey === "string" ? answer.selectedKey : null
     const correct = question.options.some((option) => option.key === selectedKey && option.correct)
     rows.push({ question, selectedKey, correct })

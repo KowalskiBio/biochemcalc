@@ -1,8 +1,13 @@
 import { ArrowLeft, Flag } from "lucide-react"
 import { useEffect, useMemo, useReducer, useRef, useState } from "react"
-import { Link, Navigate, useParams } from "react-router-dom"
-
+import { Link, Navigate, useParams, useSearchParams } from "react-router-dom"
+import { MissedQuestionReview } from "@/components/biomolecules/question-review"
 import { BiomoleculeReportQuestionDialog } from "@/components/biomolecules/report-question-dialog"
+import {
+  autopsyPairFor,
+  autopsyUsesDifferenceColours,
+  StructureAutopsy,
+} from "@/components/biomolecules/structure-autopsy"
 import { PeptidovkaPractice } from "@/components/peptidovka/peptidovka-practice"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
@@ -20,7 +25,18 @@ import { Slider } from "@/components/ui/slider"
 import { StructureView } from "@/components/ui/structure-view"
 import { cs } from "@/i18n/cs"
 import { biomoleculeReportsApi, snapshotOfQuestion } from "@/lib/biomolecule-reports-api"
-import { biomoleculesApi, type PeptidovkaMode } from "@/lib/biomolecules-api"
+import {
+  type Biomolecule,
+  type BiomoleculeQuizScopeKind,
+  biomoleculesApi,
+  type PeptidovkaMode,
+} from "@/lib/biomolecules-api"
+import {
+  appendResponseHistory,
+  loadResponseHistory,
+  missedQuestions,
+  type RecordedBiomoleculeAnswer,
+} from "@/lib/learning/biomolecule-response-history"
 import { PEPTIDE_FAMILY_SLUGS } from "@/lib/molecules"
 import {
   type CategoryQuizConfig,
@@ -30,17 +46,21 @@ import {
   getCategoryQuizConfig,
   getMergedQuizConfig,
   isOpenAnswerCorrect,
+  isQuizTargetEligible,
   normalizeQuizAnswer,
   type QuizMode,
   type QuizMolecule,
   type QuizOption,
+  type QuizPair,
   type QuizPrompt,
   type QuizQuestion,
   type QuizQuestionType,
   quizSessionReducer,
 } from "@/lib/molecules/quiz"
 import { stripRichMarkup } from "@/lib/rich-text"
+import { studentApi } from "@/lib/student-api"
 import { cn } from "@/lib/utils"
+import { useAuthStore } from "@/stores/auth-store"
 import {
   useBiomoleculeDataLoaded,
   useBiomoleculeDataStore,
@@ -75,7 +95,7 @@ const PEPTIDOVKA_TOPIC_VALUE = "__peptidovka__"
 const PEPTIDOVKA_MODE: Record<QuizMode, PeptidovkaMode> = { easy: "ucen", hard: "mistr" }
 
 const FOCUS_RING_CLASS =
-  "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2"
+  "focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2"
 
 /** One category's quiz material: its config plus the types each mode can generate. */
 interface CategoryQuizEntry {
@@ -340,6 +360,10 @@ interface SetupScreenProps {
   onStart: () => void
   /** Peptidovka is picked: no categories, types or count – just the mode. */
   peptidovka: boolean
+  /** Mastery-review deep link: how many due molecules this session targets. */
+  reviewCount: number
+  /** Local response-history page. */
+  historyHref: string
 }
 
 function SetupScreen({
@@ -360,6 +384,8 @@ function SetupScreen({
   onQuestionCountChange,
   onStart,
   peptidovka,
+  reviewCount,
+  historyHref,
 }: SetupScreenProps) {
   // Reachable only in hard mode: the chosen category has types in easy mode
   // (otherwise it wouldn't be listed), but none survives the hard filter.
@@ -369,12 +395,22 @@ function SetupScreen({
 
   return (
     <div className="mx-auto w-full max-w-2xl space-y-6">
-      <BackLink href={backHref} label={backLabel} />
+      <div className="flex items-center justify-between gap-3">
+        <BackLink href={backHref} label={backLabel} />
+        <Button variant="ghost" size="sm" asChild>
+          <Link to={historyHref}>{quizStrings.historyLink}</Link>
+        </Button>
+      </div>
 
       <div>
         <h1 className="text-2xl font-semibold tracking-tight text-foreground">
           {quizStrings.title}
         </h1>
+        {reviewCount > 0 && (
+          <p className="mt-1 text-sm text-primary">
+            {quizStrings.reviewNotice.replace("{count}", String(reviewCount))}
+          </p>
+        )}
       </div>
 
       {/* Topic and category side by side; they stack on a phone */}
@@ -538,6 +574,7 @@ interface QuestionScreenProps {
   mode: QuizMode
   answered: boolean
   selectedKey: string | null
+  differenceColours: boolean
   onSelect: (key: string) => void
   onOpenSubmit: (input: string) => void
   onNext: () => void
@@ -554,6 +591,7 @@ function QuestionScreen({
   mode,
   answered,
   selectedKey,
+  differenceColours,
   onSelect,
   onOpenSubmit,
   onNext,
@@ -566,7 +604,12 @@ function QuestionScreen({
   // Both modes land on an option key – easy mode's is the tapped option,
   // hard mode's is the verdict-mapped one – so one lookup grades any answer.
   const selectedOption = question.options.find((o) => o.key === selectedKey)
+  const correctOption = question.options.find((option) => option.correct)
   const wasCorrect = answered && selectedOption?.correct === true
+  const autopsy =
+    answered && !wasCorrect && mode === "easy"
+      ? autopsyPairFor(question, selectedOption, correctOption, molecules)
+      : null
 
   return (
     <div className="mx-auto w-full max-w-2xl space-y-6">
@@ -605,6 +648,14 @@ function QuestionScreen({
             onSubmit={onOpenSubmit}
           />
         </div>
+      ) : autopsy ? (
+        <StructureAutopsy
+          selected={autopsy.selected}
+          correct={autopsy.correct}
+          selectedName={optionLabel(molecules, autopsy.selected)}
+          correctName={optionLabel(molecules, autopsy.correct)}
+          differenceColours={differenceColours}
+        />
       ) : (
         <div
           className={cn(
@@ -638,6 +689,14 @@ function QuestionScreen({
             >
               {wasCorrect ? quizStrings.correct : quizStrings.incorrect}
             </p>
+            {mode === "easy" && !wasCorrect && selectedOption && !autopsy && (
+              <p className="text-sm text-muted-foreground">
+                {quizStrings.yourAnswerWas.replace(
+                  "{answer}",
+                  stripRichMarkup(optionLabel(molecules, selectedOption)),
+                )}
+              </p>
+            )}
             {mode === "hard" && !wasCorrect && (
               <p className="text-sm text-muted-foreground">
                 {quizStrings.correctAnswerWas.replace(
@@ -659,16 +718,31 @@ interface ResultsScreenProps {
     questions: QuizQuestion[]
     answers: boolean[]
   }
+  review: RecordedBiomoleculeAnswer[]
+  molecules: Biomolecule[]
   backHref: string
   backLabel: string
+  historyHref: string
   mode: QuizMode
   onRestart: () => void
+  onRetryMistakes: (questions: QuizQuestion[]) => void
 }
 
-function ResultsScreen({ session, backHref, backLabel, mode, onRestart }: ResultsScreenProps) {
+function ResultsScreen({
+  session,
+  review,
+  molecules,
+  backHref,
+  backLabel,
+  historyHref,
+  mode,
+  onRestart,
+  onRetryMistakes,
+}: ResultsScreenProps) {
   const total = session.questions.length
   const score = session.answers.filter(Boolean).length
   const percentage = total === 0 ? 0 : Math.round((score / total) * 100)
+  const missed = review.filter((answer) => !answer.correct)
 
   const breakdown = new Map<QuizQuestionType, { correct: number; total: number }>()
   session.questions.forEach((question, i) => {
@@ -712,10 +786,25 @@ function ResultsScreen({ session, backHref, backLabel, mode, onRestart }: Result
         </dl>
       </div>
 
+      <div className="space-y-2">
+        <MicroLabel>{quizStrings.reviewMistakesTitle}</MicroLabel>
+        <MissedQuestionReview answers={review} molecules={molecules} />
+      </div>
+
       <div className="flex flex-wrap items-center gap-3">
-        <Button onClick={onRestart}>{quizStrings.tryAgain}</Button>
+        {missed.length > 0 && (
+          <Button onClick={() => onRetryMistakes(missed.map((answer) => answer.question))}>
+            {quizStrings.retryMistakes.replace("{count}", String(missed.length))}
+          </Button>
+        )}
+        <Button variant={missed.length > 0 ? "outline" : "default"} onClick={onRestart}>
+          {quizStrings.tryAgain}
+        </Button>
         <Button variant="outline" asChild>
           <Link to={backHref}>{backLabel}</Link>
+        </Button>
+        <Button variant="ghost" asChild>
+          <Link to={historyHref}>{quizStrings.historyLink}</Link>
         </Button>
       </div>
     </div>
@@ -723,8 +812,21 @@ function ResultsScreen({ session, backHref, backLabel, mode, onRestart }: Result
 }
 
 export function BiomoleculesQuizPage() {
+  const userId = useAuthStore((state) => state.user?.id)
   const params = useParams<{ categoryId: string }>()
+  const [searchParams] = useSearchParams()
   const paramSlug = params.categoryId ?? null
+  // Mastery-review deep link: `?due=<slug,slug>` biases the next session's
+  // targets to these molecules (decoys still come from the whole category).
+  const dueSlugs = useMemo(() => {
+    const raw = searchParams.get("due")
+    return raw
+      ? raw
+          .split(",")
+          .map((slug) => slug.trim())
+          .filter((slug) => slug.length > 0)
+      : []
+  }, [searchParams])
   const loaded = useBiomoleculeDataLoaded()
   const categories = useMoleculeCategories()
   const allMolecules = useBiomoleculeDataStore((s) => s.molecules)
@@ -765,6 +867,7 @@ export function BiomoleculesQuizPage() {
   const [activeQuiz, setActiveQuiz] = useState<{
     slug: string
     scope: string
+    scopeKind: BiomoleculeQuizScopeKind
     config: CategoryQuizConfig
     mode: QuizMode
   } | null>(null)
@@ -772,6 +875,19 @@ export function BiomoleculesQuizPage() {
   const [activePeptidovka, setActivePeptidovka] = useState<PeptidovkaMode | null>(null)
   const [isReportDialogOpen, setIsReportDialogOpen] = useState(false)
   const [session, dispatch] = useReducer(quizSessionReducer, EMPTY_QUESTIONS, createQuizSession)
+  // The reducer keeps only the current selection, so the exact chosen keys
+  // needed for post-session review are mirrored here, keyed by session.
+  const selectedKeysRef = useRef<{
+    questions: QuizQuestion[]
+    keys: (string | null)[]
+  } | null>(null)
+  const recordSelection = (key: string) => {
+    if (selectedKeysRef.current?.questions !== session.questions) {
+      selectedKeysRef.current = { questions: session.questions, keys: [] }
+    }
+    selectedKeysRef.current.keys[session.index] = key
+    dispatch({ type: "select", key })
+  }
 
   // Categories grouped exactly like the hub: a category pointing at a topic
   // that isn't in the payload falls into the "Ostatní" bucket.
@@ -859,6 +975,80 @@ export function BiomoleculesQuizPage() {
         : quizByCategory.get(slug)
   const allTypes = entry ? entry[mode] : []
   const selectedTypes = chosenTypes ?? allTypes
+  // One review question per due molecule: the first selected type that
+  // molecule can actually answer. Shared by the start button and the setup
+  // notice so the notice can never promise more than the session delivers.
+  const duePlan = useMemo(() => {
+    if (!entry || dueSlugs.length === 0) return []
+    const pairs: QuizPair[] = []
+    for (const molecule of entry.config.molecules) {
+      if (!dueSlugs.includes(molecule.id)) continue
+      const type = selectedTypes.find((candidate) => isQuizTargetEligible(candidate, molecule))
+      if (type !== undefined) pairs.push({ molecule, type })
+    }
+    return pairs
+  }, [entry, dueSlugs, selectedTypes])
+  const dueTargetCount = duePlan.length
+
+  // `?retry=<history id>` replays the wrong questions of a stored session.
+  // The library rebuilds the display config; the questions themselves are
+  // the frozen ones the student saw, so a retry never swaps the material.
+  const retryId = searchParams.get("retry")
+  const retryEntry = useMemo(() => {
+    if (!retryId) return null
+    return loadResponseHistory(userId).find((entry) => entry.id === retryId) ?? null
+  }, [retryId, userId])
+  const retryStartedRef = useRef(false)
+  useEffect(() => {
+    if (!loaded || retryEntry === null || activeQuiz !== null || retryStartedRef.current) return
+    const questions = missedQuestions(retryEntry)
+    if (questions.length === 0) return
+    const categorySlugs = new Set<string>()
+    for (const question of questions) {
+      const categorySlug = allMolecules.find(
+        (molecule) => molecule.slug === question.targetId,
+      )?.categorySlug
+      if (categorySlug) categorySlugs.add(categorySlug)
+    }
+    if (categorySlugs.size === 0 && retryEntry.categorySlug !== ALL_CATEGORIES_VALUE) {
+      categorySlugs.add(retryEntry.categorySlug)
+    }
+    const config =
+      retryEntry.categorySlug === ALL_CATEGORIES_VALUE
+        ? getMergedQuizConfig(
+            [...categorySlugs].map((categorySlug) => ({
+              categoryId: categorySlug,
+              molecules: allMolecules.filter((molecule) => molecule.categorySlug === categorySlug),
+            })),
+          )
+        : getCategoryQuizConfig(
+            retryEntry.categorySlug,
+            allMolecules.filter((molecule) => molecule.categorySlug === retryEntry.categorySlug),
+          )
+    if (!config) return
+    retryStartedRef.current = true
+    const seed = Date.now()
+    const scope = retryEntry.scope ?? retryEntry.categorySlug
+    const scopeKind: BiomoleculeQuizScopeKind =
+      retryEntry.categorySlug === ALL_CATEGORIES_VALUE
+        ? scope === ALL_CATEGORIES_VALUE
+          ? "all"
+          : "topic"
+        : "category"
+    dispatch({
+      type: "restart",
+      questions: questions.map((question, index) => ({ ...question, uid: `${seed}-${index}` })),
+    })
+    setSlug(retryEntry.categorySlug)
+    setMode(retryEntry.mode)
+    setActiveQuiz({
+      slug: retryEntry.categorySlug,
+      scope,
+      scopeKind,
+      config,
+      mode: retryEntry.mode,
+    })
+  }, [loaded, retryEntry, activeQuiz, allMolecules])
 
   const peptidovkaSelected = topicSlug === PEPTIDOVKA_TOPIC_VALUE
   const hasPeptidovka = categories.some((category) => PEPTIDE_FAMILY_SLUGS.includes(category.slug))
@@ -870,22 +1060,30 @@ export function BiomoleculesQuizPage() {
     }
     if (slug === null || !entry || selectedTypes.length === 0) return
     const seed = Date.now()
+    // A mastery-review deep link turns the due molecules into the target
+    // list (one question each) while the whole category remains the decoy
+    // pool. With no usable pairs the link falls back to the ordinary
+    // category session rather than to an empty screen.
     const questions = generateQuizSession(entry.config.molecules, {
       types: selectedTypes,
-      questionCount,
+      questionCount: duePlan.length > 0 ? duePlan.length : questionCount,
       seed,
       characteristics: entry.config.characteristics,
       mode,
+      pairs: duePlan.length > 0 ? duePlan : undefined,
     }).map((question, index) => ({ ...question, uid: `${seed}-${index}` }))
     if (questions.length === 0) return
     setIsReportDialogOpen(false)
     dispatch({ type: "restart", questions })
+    const allCategories = slug === ALL_CATEGORIES_VALUE
     setActiveQuiz({
       slug,
       // Topic-wide runs score under the topic slug ("*" when the pool spans
       // ungrouped categories); category runs under their own slug. Every run
-      // counts in the overall leaderboard.
-      scope: slug === ALL_CATEGORIES_VALUE ? (topicSlug ?? "*") : slug,
+      // counts in the overall leaderboard. The kind keeps a category and a
+      // topic with the same slug as separate statistics scopes.
+      scope: allCategories ? (topicSlug ?? "*") : slug,
+      scopeKind: allCategories ? (topicSlug === null ? "all" : "topic") : "category",
       config: entry.config,
       mode,
     })
@@ -921,8 +1119,9 @@ export function BiomoleculesQuizPage() {
     setChosenTypes(null)
   }
 
-  // Report each finished session's score once, for the Biomolekuly
-  // leaderboard. Keyed on the question array, which every (re)start replaces.
+  // Report each finished session once: to the Biomolekuly leaderboard and
+  // to the local response history (per user, this device). Keyed on the
+  // question array, which every (re)start replaces.
   const recordedQuestionsRef = useRef<QuizQuestion[] | null>(null)
   useEffect(() => {
     if (!activeQuiz || !session.finished || session.questions.length === 0) return
@@ -934,12 +1133,69 @@ export function BiomoleculesQuizPage() {
     biomoleculesApi
       .recordQuizResult({
         categoryId: activeQuiz.scope,
+        scopeKind: activeQuiz.scopeKind,
         correctCount: correct,
         totalCount: session.questions.length,
         mode: activeQuiz.mode,
       })
       .catch(() => {})
-  }, [activeQuiz, session.finished, session.questions, session.answers])
+    const keys =
+      selectedKeysRef.current?.questions === session.questions ? selectedKeysRef.current.keys : []
+    appendResponseHistory(userId, {
+      id: `${Date.now()}-${session.questions.length}`,
+      completedAt: new Date().toISOString(),
+      categorySlug: activeQuiz.slug,
+      scope: activeQuiz.scope,
+      categoryName:
+        activeQuiz.slug === ALL_CATEGORIES_VALUE
+          ? quizStrings.allCategoriesInTopic
+          : nameOf(activeQuiz.slug),
+      mode: activeQuiz.mode,
+      correct,
+      total: session.questions.length,
+      answers: session.questions.map((question, index) => ({
+        question,
+        selectedKey: keys[index] ?? null,
+        correct: session.answers[index] ?? false,
+      })),
+    })
+  }, [activeQuiz, session.finished, session.questions, session.answers, userId, nameOf])
+
+  // Feed the mastery queue one molecule at a time, exactly once per session:
+  // a molecule revisited with another question type must not advance its
+  // box twice in one sitting. Best-effort like the leaderboard post: a lost
+  // answer only skips a repetition, never the session the student is playing.
+  const reviewRecordedRef = useRef<{ questions: QuizQuestion[]; molecules: Set<string> } | null>(
+    null,
+  )
+  useEffect(() => {
+    if (!activeQuiz || session.questions.length === 0) return
+    if (reviewRecordedRef.current?.questions !== session.questions) {
+      reviewRecordedRef.current = { questions: session.questions, molecules: new Set() }
+    }
+    const recorded = reviewRecordedRef.current
+    if (!session.answered) return
+    const question = session.questions[session.index]
+    const correct = session.answers[session.index]
+    if (!question || correct === undefined) return
+    if (recorded.molecules.has(question.targetId)) return
+    recorded.molecules.add(question.targetId)
+    const molecule = activeQuiz.config.molecules.find(
+      (candidate) => candidate.id === question.targetId,
+    )
+    const categorySlug =
+      molecule?.categorySlug ??
+      (activeQuiz.slug === ALL_CATEGORIES_VALUE ? undefined : activeQuiz.slug)
+    if (!categorySlug) return
+    studentApi
+      .recordReviewAnswer({
+        section: "biomolecules",
+        itemKey: `molecule:${question.targetId}`,
+        context: { categorySlug },
+        correct,
+      })
+      .catch(() => {})
+  }, [activeQuiz, session.answered, session.index, session.questions, session.answers])
 
   // Enter advances to the next question once the current one is answered. The
   // hard-mode input swallows its own Enter (see OpenAnswerForm), so this only
@@ -1032,6 +1288,8 @@ export function BiomoleculesQuizPage() {
         onQuestionCountChange={setQuestionCount}
         onStart={startQuiz}
         peptidovka={peptidovkaSelected}
+        reviewCount={dueTargetCount}
+        historyHref="/biomolekuly/procvicovani/historie"
       />
     )
   }
@@ -1047,13 +1305,31 @@ export function BiomoleculesQuizPage() {
       : quizStrings.backToCategory
 
   if (session.finished) {
+    const keys =
+      selectedKeysRef.current?.questions === session.questions ? selectedKeysRef.current.keys : []
+    const review: RecordedBiomoleculeAnswer[] = session.questions.map((question, index) => ({
+      question,
+      selectedKey: keys[index] ?? null,
+      correct: session.answers[index] ?? false,
+    }))
+    const retryMistakes = (questions: QuizQuestion[]) => {
+      const seed = Date.now()
+      dispatch({
+        type: "restart",
+        questions: questions.map((question, index) => ({ ...question, uid: `${seed}-${index}` })),
+      })
+    }
     return (
       <ResultsScreen
         session={session}
+        review={review}
+        molecules={allMolecules}
         backHref={runBackHref}
         backLabel={runBackLabel}
+        historyHref="/biomolekuly/procvicovani/historie"
         mode={activeQuiz.mode}
         onRestart={startQuiz}
+        onRetryMistakes={retryMistakes}
       />
     )
   }
@@ -1073,7 +1349,7 @@ export function BiomoleculesQuizPage() {
       ? question.options.find((candidate) => candidate.correct)
       : question.options.find((candidate) => !candidate.correct)
     if (option) {
-      dispatch({ type: "select", key: option.key })
+      recordSelection(option.key)
     }
   }
 
@@ -1108,7 +1384,12 @@ export function BiomoleculesQuizPage() {
         mode={activeQuiz.mode}
         answered={session.answered}
         selectedKey={session.selectedKey}
-        onSelect={(key) => dispatch({ type: "select", key })}
+        differenceColours={autopsyUsesDifferenceColours(
+          question,
+          activeQuiz.config.molecules,
+          categories,
+        )}
+        onSelect={recordSelection}
         onOpenSubmit={submitOpenAnswer}
         onNext={() => dispatch({ type: "next" })}
         onReport={() => setIsReportDialogOpen(true)}

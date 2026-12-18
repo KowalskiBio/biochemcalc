@@ -262,7 +262,7 @@ export function prepareStructureRender(
         if (fischer !== null) {
           return {
             recognized: "fischer",
-            svg: drawingToSvg(drawFischer(fischer)),
+            svg: drawingToSvg(drawFischer(fischer, session.molSnapshot.bonds)),
             molblock: getMolBlock(mol),
           }
         }

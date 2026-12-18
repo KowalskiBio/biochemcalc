@@ -3,7 +3,9 @@ import { useEffect, useRef, useState } from "react"
 import { computeDepictionBounds } from "@/components/ui/depiction-bounds"
 import { ProjectionView } from "@/components/ui/projection-view"
 import type { ProjectionSpec } from "@/lib/molecules/render/projection"
+import type { ProjectionHighlight } from "@/lib/molecules/render/projection-diff"
 import { renderStructure } from "@/lib/molecules/render/render-structure"
+import type { StructureHighlight } from "@/lib/molecules/render/structure-diff"
 import { ensureRdkit } from "@/lib/molecules/render/rdkit-engine"
 import { cn } from "@/lib/utils"
 import { useThemeStore } from "@/stores/ui-store"
@@ -70,6 +72,10 @@ export interface StructureViewProps {
    * projection branch it swaps the label ink instead. Default false.
    */
   monochrome?: boolean
+  /** Molecular-autopsy colours: shared structure grey, these atom/bond indices red. */
+  difference?: StructureHighlight
+  /** Declarative-projection counterpart of `difference`. */
+  projectionDifference?: ProjectionHighlight
   className?: string
   /** Accessible name; falls back to the SMILES string when omitted. */
   title?: string
@@ -141,6 +147,7 @@ function ProjectionStructureView({
   title,
   smiles,
   monochrome,
+  projectionDifference,
   onValidityChange,
 }: StructureViewProps & { projection: ProjectionSpec }) {
   useEffect(() => {
@@ -154,6 +161,7 @@ function ProjectionStructureView({
       orientationDeg={orientationDeg}
       mirror={mirror}
       monochrome={monochrome}
+      difference={projectionDifference}
       className={className}
       ariaLabel={title ?? smiles}
     />
@@ -185,6 +193,7 @@ function SmilesStructureView({
   mirror = false,
   theme,
   monochrome = false,
+  difference,
   className,
   title,
   onValidityChange,
@@ -250,6 +259,7 @@ function SmilesStructureView({
       natural: grow,
       haworth,
       fischer,
+      difference,
     })
     if (rendered === null) {
       setHasError(true)
@@ -270,7 +280,20 @@ function SmilesStructureView({
     }
     // onValidityChange is intentionally not a dependency: its identity can
     // change per parent render, and only real inputs should trigger a redraw.
-  }, [ready, smiles, size, orientationDeg, mirror, resolvedTheme, monochrome, grow, maxWidth, haworth, fischer])
+  }, [
+    ready,
+    smiles,
+    size,
+    orientationDeg,
+    mirror,
+    resolvedTheme,
+    monochrome,
+    difference,
+    grow,
+    maxWidth,
+    haworth,
+    fischer,
+  ])
 
   return (
     <div

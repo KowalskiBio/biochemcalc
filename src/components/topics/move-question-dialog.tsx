@@ -118,6 +118,8 @@ export function MoveQuestionDialog({
             significantDigits: d.significantDigits,
           })),
           alternativeFormula: details.template.alternativeFormula,
+          alternativeSignificantDigits: details.template.alternativeSignificantDigits,
+          explanationText: details.template.explanationText ?? "",
           variableMutations,
           constants: details.constants.map((c) => ({ constantId: c.id })),
           constraint: details.constraint ?? undefined,

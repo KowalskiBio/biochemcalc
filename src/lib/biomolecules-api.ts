@@ -80,6 +80,78 @@ export interface BiomoleculeLeaderboardEntry {
   points: number
 }
 
+/** Browser-reported free Biomolekuly quiz totals; not server-verifiable. */
+export interface ActivityTotals {
+  sessions: number
+  students: number
+  answered: number
+  correct: number
+}
+
+export interface ActivityUserStat {
+  userId: string
+  username: string
+  sessions: number
+  answered: number
+  correct: number
+}
+
+export interface ActivityGroupStat {
+  key: string
+  sessions: number
+  answered: number
+  correct: number
+}
+
+/**
+ * Free Peptidovka runs retain only the solved-round count and elapsed time.
+ * A run can end by failure/timeout or by exhausting its pool, so historical
+ * rows cannot support an attempts total or a success rate.
+ */
+export interface PeptidovkaActivityTotals {
+  sessions: number
+  students: number
+  solved: number
+  totalSeconds: number
+}
+
+export interface PeptidovkaActivityUserStat {
+  userId: string
+  username: string
+  sessions: number
+  solved: number
+  totalSeconds: number
+}
+
+export interface PeptidovkaActivityGroupStat {
+  key: string
+  sessions: number
+  solved: number
+  totalSeconds: number
+}
+
+export interface BiomoleculePracticeStats extends ActivityTotals {
+  byUser: ActivityUserStat[]
+  /**
+   * Namespaced scope key: `category:<slug>`, `topic:<slug>`, `all:*`,
+   * `legacy:<slug>` (pre-v70 rows), or `unknown:<slug>`.
+   */
+  byScope: ActivityGroupStat[]
+  byMode: ActivityGroupStat[]
+}
+
+export interface PeptidovkaPracticeStats extends PeptidovkaActivityTotals {
+  byUser: PeptidovkaActivityUserStat[]
+  byMode: PeptidovkaActivityGroupStat[]
+}
+
+/** Teacher-only free-practice overview, separate from verified tests. */
+export interface PracticeActivityStatistics {
+  serverNow: string
+  biomolecules: BiomoleculePracticeStats
+  peptidovka: PeptidovkaPracticeStats
+}
+
 /** The two Biomolekuly streak variants: Učeň and Mistr. */
 export type BiomoleculeStreakKind = "apprentice" | "master"
 
@@ -333,6 +405,9 @@ export interface BiomoleculeStreakLeaderboardEntry {
   secondsPerAnswer: number
 }
 
+/** Which slug namespace a free-practice quiz scope belongs to. */
+export type BiomoleculeQuizScopeKind = "category" | "topic" | "all"
+
 /** `/api/biomolecules/*` – the molecule library, its management, and the leaderboard. */
 export const biomoleculesApi = {
   /** Any logged-in user: the full category + molecule dataset. */
@@ -458,6 +533,8 @@ export const biomoleculesApi = {
   /** Store the score of a finished quiz (needs Biomolekuly access). */
   recordQuizResult: (args: {
     categoryId: string
+    /** Required to keep category/topic slugs that coincide distinct. */
+    scopeKind: BiomoleculeQuizScopeKind
     correctCount: number
     totalCount: number
     /** Played difficulty: `"easy"` or `"hard"` – hard answers score double. */
@@ -467,6 +544,10 @@ export const biomoleculesApi = {
   /** Any logged-in user. Omitting `categoryId` sums every category. */
   leaderboard: (categoryId?: string): Promise<BiomoleculeLeaderboardEntry[]> =>
     httpRequest<BiomoleculeLeaderboardEntry[]>("/api/biomolecules/leaderboard", { categoryId }),
+
+  /** Teacher: free-practice aggregates for 30/90/365 days, or all time. */
+  activityStatistics: (days: 30 | 90 | 365 | null): Promise<PracticeActivityStatistics> =>
+    httpRequest<PracticeActivityStatistics>("/api/biomolecules/activity-statistics", { days }),
 
   /** Store the aggregate of a finished streak run (needs Biomolekuly access). */
   recordStreakResult: (args: {

@@ -402,7 +402,13 @@ pub fn seed_builtins_if_empty(conn: &Connection) -> Result<(), rusqlite::Error> 
                 "INSERT OR IGNORE INTO biomolecule_topics
                      (slug, name, description, position, built_in, created_at, updated_at)
                  VALUES (?1, ?2, ?3, ?4, 1, ?5, ?5)",
-                params![topic.slug, topic.name, topic.description, position as i64, now],
+                params![
+                    topic.slug,
+                    topic.name,
+                    topic.description,
+                    position as i64,
+                    now
+                ],
             )?;
         }
     }
@@ -435,7 +441,13 @@ pub fn seed_builtins_if_empty(conn: &Connection) -> Result<(), rusqlite::Error> 
                 "INSERT INTO biomolecule_categories
                      (slug, name, description, position, built_in, created_at, updated_at)
                  VALUES (?1, ?2, ?3, ?4, 1, ?5, ?5)",
-                params![category.slug, category.name, category.description, position as i64, now],
+                params![
+                    category.slug,
+                    category.name,
+                    category.description,
+                    position as i64,
+                    now
+                ],
             )?;
         }
         for (molecule_position, molecule) in molecules.iter().enumerate() {

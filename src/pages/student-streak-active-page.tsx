@@ -220,8 +220,7 @@ export function StudentStreakActivePage() {
                   const label = OPTION_LABELS[rowIdx] ?? String(rowIdx + 1)
                   const option = rowIdx + 1
                   const isSelected = selectedOption === option
-                  const isTheAnswer =
-                    result?.correctOption === option || result?.alternateOption === option
+                  const gotItRight = result != null && isSelected && result.correct
                   const gotItWrong = result != null && isSelected && !result.correct
 
                   return (
@@ -234,7 +233,7 @@ export function StudentStreakActivePage() {
                         "flex items-center gap-2 rounded-md border px-3 py-2 text-left text-sm transition-colors",
                         !result && isSelected && "border-primary bg-primary/10",
                         !result && !isSelected && "hover:bg-muted/50",
-                        isTheAnswer && "border-green-500 bg-green-50 dark:bg-green-950/30",
+                        gotItRight && "border-green-500 bg-green-50 dark:bg-green-950/30",
                         gotItWrong && "border-destructive bg-destructive/10",
                       )}
                     >
@@ -265,39 +264,47 @@ export function StudentStreakActivePage() {
               </div>
             ) : (
               <div className="flex flex-wrap gap-3">
-                {question.answerSlots.map((slot, slotIdx) => (
-                  <div key={slot.symbol ?? slotIdx} className="flex items-center gap-2">
-                    <Input
-                      inputMode="decimal"
-                      autoComplete="off"
-                      placeholder={cs.student.answerPlaceholder}
-                      value={openAnswers[slotIdx] ?? ""}
-                      disabled={result != null || isSubmitting}
-                      className="w-28"
-                      onChange={(e) =>
-                        setOpenAnswers((prev) =>
-                          prev.map((value, idx) => (idx === slotIdx ? e.target.value : value)),
-                        )
-                      }
-                      onKeyDown={(e) => {
-                        if (e.key === "Enter") {
-                          e.preventDefault()
-                          if (result) {
-                            if (!failed) void loadQuestion()
-                          } else {
-                            void handleSubmit()
-                          }
+                {question.answerSlots.map((slot, slotIdx) => {
+                  const slotResult = result?.slotResults?.[slotIdx]
+                  return (
+                    <div key={slot.symbol ?? slotIdx} className="flex items-center gap-2">
+                      <Input
+                        inputMode="decimal"
+                        autoComplete="off"
+                        placeholder={cs.student.answerPlaceholder}
+                        value={openAnswers[slotIdx] ?? ""}
+                        disabled={result != null || isSubmitting}
+                        className={cn(
+                          "w-28",
+                          slotResult?.correct === true &&
+                            "border-green-500 bg-green-50 dark:bg-green-950/30",
+                          slotResult?.correct === false && "border-destructive bg-destructive/10",
+                        )}
+                        onChange={(e) =>
+                          setOpenAnswers((prev) =>
+                            prev.map((value, idx) => (idx === slotIdx ? e.target.value : value)),
+                          )
                         }
-                      }}
-                    />
-                    {(slot.unit ?? question.resultUnit) && (
-                      <UnitRenderer
-                        unit={slot.unit ?? question.resultUnit}
-                        className="text-sm font-medium text-foreground"
+                        onKeyDown={(e) => {
+                          if (e.key === "Enter") {
+                            e.preventDefault()
+                            if (result) {
+                              if (!failed) void loadQuestion()
+                            } else {
+                              void handleSubmit()
+                            }
+                          }
+                        }}
                       />
-                    )}
-                  </div>
-                ))}
+                      {(slot.unit ?? question.resultUnit) && (
+                        <UnitRenderer
+                          unit={slot.unit ?? question.resultUnit}
+                          className="text-sm font-medium text-foreground"
+                        />
+                      )}
+                    </div>
+                  )
+                })}
               </div>
             )}
 
@@ -322,23 +329,11 @@ export function StudentStreakActivePage() {
                       ? cs.streak.failedMessageImmediate
                       : cs.streak.failedMessage}
                 </p>
-                {!result.correct && (
-                  <p className="text-sm text-muted-foreground">
-                    {result.correctAnswers.length > 1
-                      ? cs.student.correctAnswersAre
-                      : cs.student.correctAnswerIs}{" "}
-                    {result.correctAnswers.map((answer, idx) => (
-                      <span key={answer.symbol ?? idx}>
-                        {idx > 0 && "; "}
-                        <FormattedResult
-                          value={answer.value}
-                          unit={answer.unit ?? question.resultUnit}
-                          significantDigits={question.answerSlots[idx]?.significantDigits}
-                          notation={question.forceScientific ? "scientific" : "normal"}
-                        />
-                      </span>
-                    ))}
-                  </p>
+                {result.explanation && (
+                  <div className="space-y-1">
+                    <p className="text-sm font-medium">{cs.test.reviewExplanation}</p>
+                    <p className="text-sm text-muted-foreground">{result.explanation}</p>
+                  </div>
                 )}
               </div>
             )}

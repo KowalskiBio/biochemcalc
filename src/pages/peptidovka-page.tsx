@@ -2,6 +2,7 @@ import { ArrowLeft, RotateCcw, Timer, Trophy } from "lucide-react"
 import { useCallback, useEffect, useRef, useState } from "react"
 import { Link } from "react-router-dom"
 
+import { PeptideExportMenu } from "@/components/peptidovka/peptide-export-menu"
 import { Button } from "@/components/ui/button"
 import { Card, CardContent } from "@/components/ui/card"
 import { Input } from "@/components/ui/input"
@@ -18,7 +19,7 @@ import { cn } from "@/lib/utils"
 const peptidovkaStrings = cs.peptidovka
 
 const FOCUS_RING_CLASS =
-  "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2"
+  "focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2"
 
 function formatMinutesSeconds(totalSeconds: number): string {
   const minutes = Math.floor(totalSeconds / 60)
@@ -400,6 +401,14 @@ export function PeptidovkaRunPage({ mode }: { mode: PeptidovkaMode }) {
             maxWidth={640}
             title={peptidovkaStrings.structureLabel}
             className="max-w-full !h-auto [&>svg]:h-auto [&>svg]:max-w-full"
+          />
+        </div>
+        <div className="flex justify-center pt-1">
+          <PeptideExportMenu
+            smiles={round.smiles}
+            orientationDeg={round.orientationDeg}
+            monochrome={master}
+            fileName={`peptid-${roundIndex}`}
           />
         </div>
       </div>

@@ -54,7 +54,7 @@ export function SectionPicker() {
                 type="button"
                 onClick={() => void handlePick(section)}
                 disabled={pending !== null}
-                className="group flex items-center gap-4 rounded-[6px] border border-border bg-card p-4 text-left transition-colors duration-150 hover:border-primary/50 disabled:opacity-60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2"
+                className="group flex items-center gap-4 rounded-[6px] border border-border bg-card p-4 text-left transition-colors duration-150 hover:border-primary/50 disabled:opacity-60 focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2"
               >
                 <Icon className="size-6 shrink-0 text-muted-foreground" strokeWidth={1.75} />
                 <span className="font-semibold tracking-tight">{cs.sections[section]}</span>

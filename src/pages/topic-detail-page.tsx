@@ -222,6 +222,8 @@ export function TopicDetailPage() {
               significantDigits: d.significantDigits,
             })),
             alternativeFormula: details.template.alternativeFormula,
+            alternativeSignificantDigits: details.template.alternativeSignificantDigits,
+            explanationText: details.template.explanationText ?? "",
             variableMutations: details.variables.map((vwp) => ({
               action: "keep" as const,
               variableId: vwp.variable.id,

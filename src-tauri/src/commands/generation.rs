@@ -572,6 +572,7 @@ pub fn do_export_projekt_to_txt(
             decoy_formula: None,
             alternative_formula: None,
             alternative_significant_digits: None,
+            explanation_text: String::new(),
             created_at: Utc::now(),
         });
 
@@ -829,6 +830,7 @@ mod tests {
             decoy_formula: None,
             alternative_formula: None,
             alternative_significant_digits: None,
+            explanation_text: String::new(),
             created_at: Utc::now(),
         };
         TemplateRepo::insert(&conn, &template, &[], &[], None, &[]).expect("insert template");

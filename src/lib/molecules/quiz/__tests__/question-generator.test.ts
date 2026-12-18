@@ -7,6 +7,7 @@ import {
   type CharacteristicDef,
   type CharacteristicPredicate,
   type GenerateQuizConfig,
+  generatableQuizTypes,
   generateQuizSession,
   type QuizMolecule,
   type QuizQuestionType,
@@ -91,11 +92,14 @@ describe("availableQuizTypes", () => {
     )
   })
 
-  it("drops letter types when a molecule lacks oneLetter", () => {
+  it("keeps letter types for eligible molecules and drops them only when none remain", () => {
     const mocked: QuizMolecule[] = AMINO_ACIDS_QUIZ.molecules.map((molecule, index) =>
       index === 0 ? { ...molecule, oneLetter: "" } : molecule,
     )
-    const types = availableQuizTypes(mocked, AA_CHARACTERISTICS)
+    expect(availableQuizTypes(mocked, AA_CHARACTERISTICS)).toHaveLength(7)
+
+    const none = AMINO_ACIDS_QUIZ.molecules.map((molecule) => ({ ...molecule, oneLetter: "" }))
+    const types = availableQuizTypes(none, AA_CHARACTERISTICS)
     expect(types).toHaveLength(3)
     expect(types).not.toContain("nameToLetter")
     expect(types).not.toContain("letterToName")
@@ -120,6 +124,38 @@ describe("generateQuizSession determinism", () => {
     const first = generateQuizSession(AMINO_ACIDS_QUIZ.molecules, config)
     const second = generateQuizSession(AMINO_ACIDS_QUIZ.molecules, config)
     expect(JSON.stringify(first)).toBe(JSON.stringify(second))
+  })
+
+  it("preserves the legacy batch when every type has the same eligible pool", () => {
+    const questions = generateQuizSession(AMINO_ACIDS_QUIZ.molecules, aaConfig(ALL_TYPES, 24, 1))
+    expect(questions.map((question) => `${question.type}:${question.targetId}`).join(",")).toBe(
+      [
+        "letterToName:pro",
+        "structureToLetter:lys",
+        "characteristic:glu",
+        "structureToName:ile",
+        "nameToStructure:his",
+        "nameToLetter:leu",
+        "letterToStructure:val",
+        "nameToStructure:asp",
+        "letterToName:ala",
+        "characteristic:cys",
+        "structureToName:tyr",
+        "structureToLetter:asn",
+        "nameToLetter:gln",
+        "letterToStructure:arg",
+        "structureToLetter:ser",
+        "letterToStructure:trp",
+        "letterToName:thr",
+        "characteristic:gly",
+        "nameToStructure:phe",
+        "nameToLetter:met",
+        "structureToName:pro",
+        "nameToStructure:met",
+        "nameToLetter:asp",
+        "letterToName:lys",
+      ].join(","),
+    )
   })
 
   it("produces different sessions for different seeds", () => {
@@ -291,10 +327,17 @@ describe("distractor preference", () => {
 
 describe("target queue", () => {
   it("never repeats the same target twice in a row", () => {
-    const questions = generateQuizSession(AMINO_ACIDS_QUIZ.molecules, aaConfig(ALL_TYPES, 21, 99))
-    expect(questions).toHaveLength(21)
-    for (let i = 1; i < questions.length; i++) {
-      expect(questions[i].targetId).not.toBe(questions[i - 1].targetId)
+    for (const seed of [1, 99, ...Array.from({ length: 24 }, (_, index) => index)]) {
+      const questions = generateQuizSession(
+        AMINO_ACIDS_QUIZ.molecules,
+        aaConfig(ALL_TYPES, 21, seed),
+      )
+      expect(questions).toHaveLength(21)
+      for (let i = 1; i < questions.length; i++) {
+        expect(questions[i].targetId, `seed ${seed}, question ${i}`).not.toBe(
+          questions[i - 1].targetId,
+        )
+      }
     }
   })
 })
@@ -472,9 +515,9 @@ describe("generic category adapter", () => {
     ...molecule,
   }))
 
-  it("derives letters from abbreviations and predicates from trait values", () => {
+  it("asks no abbreviation questions and derives predicates from trait values", () => {
     const config = requireConfig("vlastni-kategorie", customMolecules)
-    expect(config.molecules.every((molecule) => (molecule.oneLetter ?? "").length > 0)).toBe(true)
+    expect(config.molecules.every((molecule) => molecule.oneLetter === undefined)).toBe(true)
     expect(config.molecules[0].classKey).toBe("hydrophobic")
 
     const predicates = (config.characteristics ?? []).map((def) => def.predicate)
@@ -486,12 +529,13 @@ describe("generic category adapter", () => {
     expect(predicates).not.toContain("polarity:hydrophilic")
 
     const types = availableQuizTypes(config.molecules, config.characteristics)
-    expect(types).toContain("nameToLetter")
+    expect(types).not.toContain("nameToLetter")
+    expect(types).not.toContain("letterToName")
     expect(types).toContain("nameToStructure")
     expect(types).toContain("characteristic")
   })
 
-  it("drops letter types when any molecule lacks an abbreviation", () => {
+  it("keeps letter types off generic categories when an abbreviation is missing", () => {
     const withoutAbbreviation = customMolecules.map((molecule, index) =>
       index === 0
         ? { ...molecule, traits: { polarity: molecule.traits.polarity ?? "" } }
@@ -503,5 +547,37 @@ describe("generic category adapter", () => {
     expect(types).not.toContain("nameToLetter")
     expect(types).not.toContain("letterToName")
     expect(types).toContain("nameToStructure")
+  })
+})
+
+describe("mixed amino-acid and generic pools", () => {
+  it("asks abbreviation questions only with amino-acid targets and distractors", () => {
+    const aminoAcids = requireConfig(AMINO_ACIDS_SLUG, TEST_AMINO_ACIDS).molecules
+    const generic: QuizMolecule = {
+      id: "e300",
+      name: "Kyselina askorbová",
+      smiles: "CC",
+      aliases: ["E300"],
+    }
+    const molecules = [...aminoAcids, generic]
+    const letterTypes: QuizQuestionType[] = [
+      "nameToLetter",
+      "letterToName",
+      "letterToStructure",
+      "structureToLetter",
+    ]
+    const offered = generatableQuizTypes(molecules)
+    for (const type of letterTypes) expect(offered).toContain(type)
+
+    const questions = generateQuizSession(molecules, {
+      types: letterTypes,
+      questionCount: 40,
+      seed: 19,
+    })
+    expect(new Set(questions.map((question) => question.type))).toEqual(new Set(letterTypes))
+    for (const question of questions) {
+      expect(question.targetId).not.toBe("e300")
+      expect(question.options.some((option) => option.moleculeId === "e300")).toBe(false)
+    }
   })
 })

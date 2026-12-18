@@ -1,11 +1,10 @@
 use crate::commands::auth::{
     do_admin_create_user, do_admin_update_user, do_change_password, do_create_invite_code,
-    do_delete_user, do_forgot_password, do_list_invite_codes, do_list_users, do_login, do_logout,
-    do_dismiss_notice, do_list_notices, do_register, do_reset_password, do_revoke_invite_code,
-    do_set_preferred_section, DismissNoticePayload,
-    AdminCreateUserPayload, AdminUpdateUserPayload, AuthSession, ChangePasswordPayload,
-    CreateInviteCodePayload, ForgotPasswordPayload, LoginPayload, RegisterPayload,
-    ResetPasswordPayload, SetPreferredSectionPayload,
+    do_delete_user, do_dismiss_notice, do_forgot_password, do_list_invite_codes, do_list_notices,
+    do_list_users, do_login, do_logout, do_register, do_reset_password, do_revoke_invite_code,
+    do_set_preferred_section, AdminCreateUserPayload, AdminUpdateUserPayload, AuthSession,
+    ChangePasswordPayload, CreateInviteCodePayload, DismissNoticePayload, ForgotPasswordPayload,
+    LoginPayload, RegisterPayload, ResetPasswordPayload, SetPreferredSectionPayload,
 };
 use crate::db::AppState;
 use crate::http::error::HttpError;

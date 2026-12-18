@@ -421,6 +421,9 @@ export function QuestionDetailDialog({
   const [showAlternativeFormulaInput, setShowAlternativeFormulaInput] = useState(
     !!initialTemplateDetails?.template.alternativeFormula,
   )
+  const [explanationText, setExplanationText] = useState(
+    initialTemplateDetails?.template.explanationText ?? "",
+  )
   const [mockSeed, setMockSeed] = useState(0)
   const [sampleSeed, setSampleSeed] = useState(1)
 
@@ -495,6 +498,7 @@ export function QuestionDetailDialog({
           : "",
       )
       setShowAlternativeFormulaInput(!!details.template.alternativeFormula)
+      setExplanationText(details.template.explanationText ?? "")
       setIsEditingAnswer(false)
       setEditingVariableKey(null)
       setValidationErrors({})
@@ -643,6 +647,7 @@ export function QuestionDetailDialog({
     if (forceScientific !== (templateDetails?.template.forceScientific ?? false)) return true
     if (decoyRowsChanged(decoyRows, templateDetails?.decoys ?? [])) return true
     if (alternativeFormula !== (templateDetails?.template.alternativeFormula ?? "")) return true
+    if (explanationText !== (templateDetails?.template.explanationText ?? "")) return true
     if (
       alternativeSignificantDigits.trim() === ""
         ? templateDetails?.template.alternativeSignificantDigits != null
@@ -664,6 +669,7 @@ export function QuestionDetailDialog({
     decoyRows,
     alternativeFormula,
     alternativeSignificantDigits,
+    explanationText,
     templateDetails,
     dirtyVariableKeys,
   ])
@@ -817,6 +823,7 @@ export function QuestionDetailDialog({
         alternativeSignificantDigits.trim() === ""
           ? undefined
           : Number(alternativeSignificantDigits),
+      explanationText,
       variableMutations,
       constants: templateDetails.constants.map((c) => ({ constantId: c.id })),
       constraint: buildAnswerConstraint(),
@@ -882,6 +889,7 @@ export function QuestionDetailDialog({
         : "",
     )
     setShowAlternativeFormulaInput(!!templateDetails?.template.alternativeFormula)
+    setExplanationText(templateDetails?.template.explanationText ?? "")
     setIsEditingAnswer(false)
     setLocalVariables(originalVariables.map((v) => ({ ...v })))
     setIsEditingText(false)
@@ -928,6 +936,7 @@ export function QuestionDetailDialog({
           alternativeSignificantDigits.trim() === ""
             ? undefined
             : Number(alternativeSignificantDigits),
+        explanationText,
         variableMutations,
         constants: templateDetails.constants.map((c) => ({ constantId: c.id })),
         constraint: buildAnswerConstraint(),
@@ -978,6 +987,7 @@ export function QuestionDetailDialog({
         alternativeSignificantDigits.trim() === ""
           ? undefined
           : Number(alternativeSignificantDigits),
+      explanationText,
       variableMutations: templateDetails.variables.map((vwp) => ({
         action: "keep" as const,
         variableId: vwp.variable.id,
@@ -2313,6 +2323,20 @@ export function QuestionDetailDialog({
                         {cs.questions.addDecoy}
                       </Button>
                     </div>
+                    <div className="space-y-2">
+                      <Label htmlFor="explanationText">{cs.questions.explanationLabel}</Label>
+                      <Textarea
+                        id="explanationText"
+                        value={explanationText}
+                        onChange={(e) => setExplanationText(e.target.value)}
+                        rows={4}
+                        disabled={isSaving}
+                        placeholder={cs.questions.explanationPlaceholder}
+                      />
+                      <p className="text-xs text-muted-foreground">
+                        {cs.questions.explanationHelp}
+                      </p>
+                    </div>
                     <div className="flex justify-end gap-2">
                       <Button
                         size="sm"
@@ -2320,6 +2344,7 @@ export function QuestionDetailDialog({
                         onClick={() => {
                           setEditEquationText(templateDetails.template.equationText ?? "")
                           setDecoyRows(templateDetails.decoys.map(toDecoyRow))
+                          setExplanationText(templateDetails.template.explanationText ?? "")
                           setIsEditingAnswer(false)
                         }}
                         disabled={isSaving}

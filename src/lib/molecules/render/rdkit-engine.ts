@@ -21,6 +21,13 @@ export interface Mol {
   get_smiles(): string
   get_num_atoms(): number
   get_num_bonds(): number
+  get_substruct_match(query: Mol, details?: string): string
+  get_stereo_tags(): string
+  delete(): void
+}
+
+export interface MolList {
+  append(mol: Mol): number
   delete(): void
 }
 
@@ -28,6 +35,8 @@ export interface RdkitModule {
   version(): string
   prefer_coordgen(prefer: boolean): void
   get_mol(input: string): Mol | null
+  MolList: new () => MolList
+  get_mcs_as_mol(mols: MolList, details?: string): Mol | null
 }
 
 export interface MolAtomSnapshot {

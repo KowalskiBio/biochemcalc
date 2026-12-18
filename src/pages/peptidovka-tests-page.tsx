@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useState } from "react"
 import { Link, useNavigate } from "react-router-dom"
 
 import { VerifiedScore } from "@/components/biomolecules/verified-score"
+import { PeptideExportMenu } from "@/components/peptidovka/peptide-export-menu"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card"
@@ -669,6 +670,14 @@ function PeptidovkaAttemptDetail({
                   size={200}
                   title={peptidovkaStrings.structureLabel}
                   className="max-w-full"
+                />
+              </div>
+              <div className="mt-2 flex justify-center">
+                <PeptideExportMenu
+                  smiles={structure.smiles}
+                  orientationDeg={nLeftDeg(structure.smiles, structure.nIndex)}
+                  monochrome={test.monochrome}
+                  chain={chain}
                 />
               </div>
               <div className="mt-3 rounded-[4px] border bg-muted/50 px-4 py-2 text-center">
