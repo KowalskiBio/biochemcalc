@@ -357,8 +357,8 @@ describe("Fischer projections", () => {
 
   it("raises letters onto their bond's vertical midline (optical offset used by everything else)", () => {
     const { svg } = render(OPEN_GLUCOSE)
-    // dy = −0.1 · font-size per letter class: cap letters get −1.60 at the
-    // 16 px base size, the subscript "2" gets −1.20 at its 12 px size – the
+    // dy = −0.1 · font-size per letter class: cap letters get −2.00 at the
+    // 20 px base size, the subscript "2" gets −1.40 at its 14 px size – the
     // ink's optical midpoint then lines up with the horizontal bond instead of
     // hanging slightly below it as plain `dominant-baseline: central` leaves it.
     const capLetters = Array.from(svg.querySelectorAll("text")).filter(
@@ -367,18 +367,35 @@ describe("Fischer projections", () => {
     expect(capLetters.length).toBeGreaterThan(0)
     for (const node of capLetters) {
       const dy = Number(node.getAttribute("dy"))
-      expect(Math.abs(dy + 1.6), "dy ≈ −0.1 × 16").toBeLessThan(0.001)
+      expect(Math.abs(dy + 2.0), "dy ≈ −0.1 × 20").toBeLessThan(0.001)
     }
     const subscript = Array.from(svg.querySelectorAll("text")).find(
       (node) => node.textContent === "2",
     )
-    expect(Math.abs(Number(subscript?.getAttribute("dy")) + 1.2)).toBeLessThan(0.001)
+    expect(Math.abs(Number(subscript?.getAttribute("dy")) + 1.4)).toBeLessThan(0.001)
   })
 
   it("suppresses the Fischer projection when fischer is false", () => {
     const { svg, recognized } = render(OPEN_GLUCOSE, { fischer: false })
     expect(recognized).toBe(false)
     expect(textsOf(svg)).not.toContain("CHO")
+  })
+
+  it("renders a sugar phosphate as Fischer and honors the fischer opt-out", () => {
+    const f6pDianion = "O=C(CO)[C@@H](O)[C@H](O)[C@H](O)COP(=O)([O-])[O-]"
+    const normal = render(f6pDianion)
+    expect(normal.recognized).toBe("fischer")
+    const texts = textsOf(normal.svg)
+    expect(texts).toContain("P")
+    expect(texts).not.toContain("CH2OPO3")
+    const phosphorus = Array.from(normal.svg.querySelectorAll("text")).find(
+      (node) => node.textContent === "P",
+    )
+    expect(phosphorus?.getAttribute("fill")).toBe(ATOM_COLOR_PHOSPHORUS)
+
+    const skeletal = render(f6pDianion, { fischer: false })
+    expect(skeletal.recognized).toBe(false)
+    expect(textsOf(skeletal.svg)).not.toContain("CH2OPO3")
   })
 
   it("renders an open-chain ketose with a real double bond, never '='", () => {
