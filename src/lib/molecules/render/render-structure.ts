@@ -35,6 +35,7 @@ import {
   type OhLabelHint,
   raiseAtomLetters,
 } from "@/lib/molecules/render/svg-post"
+import { bendPeptideBackbone, type PeptideBackboneLayout } from "@/lib/peptides/backbone"
 
 const SVG_NAMESPACE = "http://www.w3.org/2000/svg"
 /** Only these SMILES can carry an isolated metal; skip the extra parse otherwise. */
@@ -75,6 +76,17 @@ export interface RenderStructureOptions {
   fischer?: boolean
   /** Grey shared atom/bond indices and mark these differences red. */
   difference?: StructureHighlight
+  /**
+   * Educational peptide backbone bending (depiction only): deterministically
+   * reflect C-terminal suffixes about rotatable backbone single bonds
+   * (N–Cα and Cα–C=O, never the amide C–N) to fold the chain. Set with
+   * `amount > 0` to opt in; `amount` 0 or an unset prop keeps the exact
+   * legacy pipeline. While active the drawing is re-anchored N-left from
+   * the final coordinates inside the renderer, so `orientationDeg` (and
+   * any staleness of it – pages compute it from the straight layout before
+   * the WASM engine is ready) does not apply.
+   */
+  peptideBackbone?: PeptideBackboneLayout
 }
 
 export interface RenderedStructure {
@@ -127,18 +139,46 @@ export function renderStructure(
           natural,
         }) ?? prepared.svg
     }
-  } else if (recognized === false && (orientationDeg !== 0 || mirror)) {
-    const transformed = transformedMolblock(molblock, orientationDeg, mirror)
-    if (transformed !== null) {
-      molblock = transformed.molblock
-      markup =
-        drawMolblock(molblock, {
-          width: options.width,
-          height: options.height,
-          bondLength: options.bondLength,
-          wedgeBonds: true,
-          natural,
-        }) ?? prepared.svg
+  } else if (recognized === false) {
+    const backbone = options.peptideBackbone
+    const bent =
+      backbone !== undefined && backbone.amount > 0 ? bendPeptideBackbone(molblock, backbone) : null
+    if (bent !== null) {
+      // Anchor N-left from the FINAL bent coordinates instead of the
+      // caller's orientationDeg: pages derive that angle from the straight
+      // layout (and fall back to 0° before RDKit is ready), so reusing it
+      // would tilt the folded chain differently per render, export and
+      // reload. A non-peptide input keeps `bent === null` and the legacy
+      // orientation path below.
+      const transformed = transformedMolblock(
+        bent.molblock,
+        bent.orientationDeg + (backbone?.rotationDeg ?? 0),
+        mirror,
+      )
+      if (transformed !== null) {
+        molblock = transformed.molblock
+        markup =
+          drawMolblock(molblock, {
+            width: options.width,
+            height: options.height,
+            bondLength: options.bondLength,
+            wedgeBonds: true,
+            natural,
+          }) ?? prepared.svg
+      }
+    } else if (orientationDeg !== 0 || mirror) {
+      const transformed = transformedMolblock(molblock, orientationDeg, mirror)
+      if (transformed !== null) {
+        molblock = transformed.molblock
+        markup =
+          drawMolblock(molblock, {
+            width: options.width,
+            height: options.height,
+            bondLength: options.bondLength,
+            wedgeBonds: true,
+            natural,
+          }) ?? prepared.svg
+      }
     }
   }
 

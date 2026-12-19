@@ -3,6 +3,7 @@ import {
   autoSubmitMarginMs,
   clockOffsetMs,
   formatCountdown,
+  peptidovkaTestCutoff,
   remainingTimeMs,
   withClockOffset,
 } from "@/lib/test-clock"
@@ -65,5 +66,30 @@ describe("formatCountdown", () => {
   it("rounds up and never goes negative", () => {
     expect(formatCountdown(1)).toBe("0:01")
     expect(formatCountdown(-5_000)).toBe("0:00")
+  })
+})
+
+describe("Peptidovka test cutoff", () => {
+  const personal = "2026-01-01T12:06:00Z"
+
+  it("uses the earlier personal cutoff when the test window is longer", () => {
+    expect(peptidovkaTestCutoff(DEADLINE, personal)).toEqual({
+      deadlineMs: Date.parse(personal),
+      isPersonal: true,
+    })
+  })
+
+  it.each([undefined, null, "", "invalid", "2026-01-01T12:20:00Z"])(
+    "keeps the existing availability window with personal cutoff %s",
+    (value) => {
+      expect(peptidovkaTestCutoff(DEADLINE, value)).toEqual({
+        deadlineMs: Date.parse(DEADLINE),
+        isPersonal: false,
+      })
+    },
+  )
+
+  it("gives the full personal budget when the cutoffs coincide", () => {
+    expect(peptidovkaTestCutoff(DEADLINE, DEADLINE).isPersonal).toBe(true)
   })
 })

@@ -11,7 +11,9 @@ import { normalizeChainInput } from "@/lib/peptides/answer"
 import {
   generatePeptidovkaTestRun,
   isPeptideAnswerCorrect,
+  type PeptideBackbone,
   type PeptidovkaTestRun,
+  peptideBackboneForRender,
 } from "@/lib/peptides/test"
 import { useBiomoleculeDataLoaded, useBiomoleculeDataStore } from "@/stores/biomolecule-data-store"
 
@@ -22,6 +24,8 @@ const peptidovkaStrings = cs.peptidovka
 interface RunReview {
   chains: string[]
   structures: { smiles: string; nIndex: number }[]
+  /** Absent in pre-feature router history; those attempts used the straight layout. */
+  peptideBackbones?: PeptideBackbone[]
   typed: (string | null)[]
   verdicts: boolean[]
 }
@@ -95,6 +99,7 @@ export function PeptidovkaTestResultPage() {
     id: string
     chain: string
     structure: { smiles: string; nIndex: number }
+    peptideBackbone: PeptideBackbone | undefined
     typed: string | null
     verdict: boolean | undefined
   }[] =
@@ -103,6 +108,7 @@ export function PeptidovkaTestResultPage() {
           id: `${attempt.attemptId}-${index}`,
           chain,
           structure: review.structures[index] ?? { smiles: "", nIndex: 0 },
+          peptideBackbone: peptideBackboneForRender(review.peptideBackbones?.[index]),
           typed: normalizeTyped(review.typed[index]),
           verdict: review.verdicts[index],
         }))
@@ -111,6 +117,7 @@ export function PeptidovkaTestResultPage() {
             id: `${attempt.attemptId}-${index}`,
             chain,
             structure: regenerated.structures[index] ?? { smiles: "", nIndex: 0 },
+            peptideBackbone: peptideBackboneForRender(regenerated.peptideBackbones[index]),
             typed: hasStoredTyped ? normalizeTyped(storedTyped[index]) : null,
             verdict: hasStoredTyped
               ? storedTyped[index] != null &&
@@ -183,6 +190,7 @@ export function PeptidovkaTestResultPage() {
                       smiles={row.structure.smiles}
                       orientationDeg={nLeftDeg(row.structure.smiles, row.structure.nIndex)}
                       monochrome={test.monochrome}
+                      peptideBackbone={row.peptideBackbone}
                       size={200}
                       title={peptidovkaStrings.structureLabel}
                       className="max-w-full"
@@ -193,6 +201,7 @@ export function PeptidovkaTestResultPage() {
                       smiles={row.structure.smiles}
                       orientationDeg={nLeftDeg(row.structure.smiles, row.structure.nIndex)}
                       monochrome={test.monochrome}
+                      peptideBackbone={row.peptideBackbone}
                       chain={row.chain}
                     />
                   </div>

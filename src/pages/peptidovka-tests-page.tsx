@@ -3,6 +3,13 @@ import { Link, useNavigate } from "react-router-dom"
 
 import { VerifiedScore } from "@/components/biomolecules/verified-score"
 import { PeptideExportMenu } from "@/components/peptidovka/peptide-export-menu"
+import {
+  formatPeptideWeight,
+  initialPeptideTestWeightTexts,
+  isPeptideWeightValid,
+  PeptidePoolWeightFields,
+  parsePeptideWeight,
+} from "@/components/peptidovka/peptide-pool-weight-fields"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card"
@@ -23,7 +30,7 @@ import { extractErrorMessage } from "@/lib/http"
 import { PEPTIDE_FAMILY_SLUGS, TRAIT, traitOf } from "@/lib/molecules"
 import { nLeftOrientationDeg } from "@/lib/peptides"
 import { normalizeChainInput } from "@/lib/peptides/answer"
-import { regradePeptidovkaAttempt } from "@/lib/peptides/test"
+import { peptideBackboneForRender, regradePeptidovkaAttempt } from "@/lib/peptides/test"
 import { stripRichMarkup } from "@/lib/rich-text"
 import { cn } from "@/lib/utils"
 import { useBiomoleculeDataLoaded, useBiomoleculeDataStore } from "@/stores/biomolecule-data-store"
@@ -52,6 +59,17 @@ function questionCountText(count: number): string {
   return form.replace("{count}", String(count))
 }
 
+function formatBackboneBend(value: number | undefined): string {
+  return formatPeptideWeight(value ?? 0)
+}
+
+function formatSecondsPerAa(value: number | undefined): string {
+  const seconds = value ?? 0
+  return seconds === 0
+    ? testyStrings.noPersonalTimeLimit
+    : testyStrings.secondsPerAaSummary.replace("{value}", String(seconds))
+}
+
 function windowPhase(
   availableFrom: string,
   availableTo: string,
@@ -76,14 +94,16 @@ const quizIncorrect = quizStrings.incorrect
 
 interface DraftState {
   title: string
-  poolSlugs: string[]
+  weightTexts: Record<string, string>
   countText: string
+  secondsText: string
   audienceMode: "all" | "codes"
   assignedCodes: string[]
   minLengthText: string
   maxLengthText: string
   questionSet: PeptidovkaTestQuestionSet
   monochrome: boolean
+  backboneBendText: string
   fromLocal: string
   toLocal: string
 }
@@ -91,14 +111,16 @@ interface DraftState {
 function initialDraft(): DraftState {
   return {
     title: "",
-    poolSlugs: [],
+    weightTexts: initialPeptideTestWeightTexts(),
     countText: "5",
+    secondsText: "15",
     audienceMode: "all",
     assignedCodes: [],
     minLengthText: "3",
     maxLengthText: "6",
     questionSet: "random",
     monochrome: false,
+    backboneBendText: "0.00",
     fromLocal: "",
     toLocal: "",
   }
@@ -138,16 +160,35 @@ export function PeptidovkaTestCreatePage() {
     }
   }, [])
 
-  const togglePool = (slug: string) => {
-    setDraft((current) => {
-      const poolSlugs = current.poolSlugs.includes(slug)
-        ? current.poolSlugs.filter((candidate) => candidate !== slug)
-        : [...current.poolSlugs, slug]
-      return { ...current, poolSlugs }
-    })
+  const setWeightText = (slug: string, text: string) => {
+    setDraft((current) => ({
+      ...current,
+      weightTexts: { ...current.weightTexts, [slug]: text },
+    }))
   }
 
+  const parsedWeights = new Map(
+    pool.map((molecule) => [
+      molecule.slug,
+      parsePeptideWeight(draft.weightTexts[molecule.slug] ?? "0"),
+    ]),
+  )
+  const weightsValid = pool.every((molecule) =>
+    isPeptideWeightValid(parsedWeights.get(molecule.slug)),
+  )
+  const poolWeights: Record<string, number> = {}
+  for (const molecule of pool) {
+    const weight = parsedWeights.get(molecule.slug)
+    if (isPeptideWeightValid(weight) && weight > 0) poolWeights[molecule.slug] = weight
+  }
+  const poolSlugs = Object.keys(poolWeights)
+  const backboneBend = parsePeptideWeight(draft.backboneBendText)
+  const backboneBendValid = isPeptideWeightValid(backboneBend)
+
   const count = Number.parseInt(draft.countText, 10)
+  const seconds = /^\d+$/.test(draft.secondsText.trim()) ? Number(draft.secondsText) : Number.NaN
+  const secondsValid =
+    Number.isInteger(seconds) && (seconds === 0 || (seconds >= 3 && seconds <= 120))
   const minLength = Number.parseInt(draft.minLengthText, 10)
   const maxLength = Number.parseInt(draft.maxLengthText, 10)
   const fromIso = draft.fromLocal === "" ? null : new Date(draft.fromLocal).toISOString()
@@ -155,10 +196,13 @@ export function PeptidovkaTestCreatePage() {
   const formValid =
     draft.title.trim().length > 0 &&
     draft.title.trim().length <= 120 &&
-    draft.poolSlugs.length >= 2 &&
+    weightsValid &&
+    poolSlugs.length >= 2 &&
+    backboneBendValid &&
     Number.isInteger(count) &&
     count >= 1 &&
     count <= PEPTIDE_COUNT_MAX &&
+    secondsValid &&
     Number.isInteger(minLength) &&
     Number.isInteger(maxLength) &&
     minLength >= PEPTIDE_LENGTH_MIN &&
@@ -170,19 +214,25 @@ export function PeptidovkaTestCreatePage() {
     new Date(fromIso).getTime() < new Date(toIso).getTime()
 
   const invalidMessage = !formValid
-    ? draft.poolSlugs.length < 2
-      ? testyStrings.poolEmpty
-      : !Number.isInteger(count) || count < 1 || count > PEPTIDE_COUNT_MAX
-        ? testyStrings.invalidCount
-        : !Number.isInteger(minLength) ||
-            !Number.isInteger(maxLength) ||
-            minLength < PEPTIDE_LENGTH_MIN ||
-            maxLength > PEPTIDE_LENGTH_MAX ||
-            minLength > maxLength
-          ? testyStrings.invalidLength
-          : draft.audienceMode === "codes" && draft.assignedCodes.length === 0
-            ? testyStrings.audienceEmpty
-            : null
+    ? !weightsValid
+      ? peptidovkaStrings.invalidWeight
+      : poolSlugs.length < 2
+        ? testyStrings.poolEmpty
+        : !backboneBendValid
+          ? peptidovkaStrings.invalidBackboneBend
+          : !Number.isInteger(count) || count < 1 || count > PEPTIDE_COUNT_MAX
+            ? testyStrings.invalidCount
+            : !secondsValid
+              ? peptidovkaStrings.invalidSeconds
+              : !Number.isInteger(minLength) ||
+                  !Number.isInteger(maxLength) ||
+                  minLength < PEPTIDE_LENGTH_MIN ||
+                  maxLength > PEPTIDE_LENGTH_MAX ||
+                  minLength > maxLength
+                ? testyStrings.invalidLength
+                : draft.audienceMode === "codes" && draft.assignedCodes.length === 0
+                  ? testyStrings.audienceEmpty
+                  : null
     : null
 
   const create = async () => {
@@ -191,20 +241,23 @@ export function PeptidovkaTestCreatePage() {
     try {
       await biomoleculesApi.createPeptidovkaTest({
         title: draft.title.trim(),
-        poolSlugs: draft.poolSlugs,
+        poolSlugs,
+        poolWeights,
         peptideCount: count,
+        secondsPerAa: seconds,
         peptideMinLength: minLength,
         peptideMaxLength: maxLength,
         assignedCodes: draft.audienceMode === "all" ? [] : draft.assignedCodes,
         questionSet: draft.questionSet,
         monochrome: draft.monochrome,
+        backboneBend,
         availableFrom: fromIso ?? "",
         availableTo: toIso ?? "",
       })
       toast({ title: testyStrings.createSuccess })
       setDraft((current) => ({
         ...initialDraft(),
-        poolSlugs: current.poolSlugs,
+        weightTexts: current.weightTexts,
         audienceMode: current.audienceMode,
         assignedCodes: current.assignedCodes,
         fromLocal: current.fromLocal,
@@ -254,39 +307,24 @@ export function PeptidovkaTestCreatePage() {
 
           <div className="space-y-2">
             <Label>{testyStrings.poolLabel}</Label>
-            <div className="grid grid-cols-2 gap-x-4 gap-y-1 sm:grid-cols-3">
-              {pool.map((molecule) => {
-                const checked = draft.poolSlugs.includes(molecule.slug)
-                const oneLetter = traitOf(molecule, TRAIT.oneLetter) ?? ""
-                return (
-                  <label
-                    key={molecule.slug}
-                    className="flex cursor-pointer items-center gap-2 rounded-[4px] px-1 py-0.5 text-sm hover:bg-muted/40"
-                  >
-                    <input
-                      type="checkbox"
-                      checked={checked}
-                      onChange={() => togglePool(molecule.slug)}
-                      className="size-4 accent-[var(--primary)]"
-                    />
-                    <span>{stripRichMarkup(molecule.name)}</span>
-                    <span className="ml-auto font-mono text-xs text-muted-foreground">
-                      {stripRichMarkup(oneLetter)}
-                    </span>
-                  </label>
-                )
-              })}
-            </div>
-            {draft.poolSlugs.length < 2 ? (
+            <PeptidePoolWeightFields
+              idPrefix="peptide-test"
+              pool={pool}
+              weightTexts={draft.weightTexts}
+              defaultWeight={0}
+              onWeightChange={setWeightText}
+              compact
+            />
+            {poolSlugs.length < 2 ? (
               <p className="text-xs text-muted-foreground">{testyStrings.poolEmpty}</p>
             ) : (
               <p className="text-xs text-muted-foreground">
-                {testyStrings.poolSummary.replace("{count}", String(draft.poolSlugs.length))}
+                {testyStrings.poolSummary.replace("{count}", String(poolSlugs.length))}
               </p>
             )}
           </div>
 
-          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4 [&>div]:min-w-0">
             <div className="space-y-2">
               <Label htmlFor="peptide-count">{testyStrings.peptideCountLabel}</Label>
               <Input
@@ -298,8 +336,29 @@ export function PeptidovkaTestCreatePage() {
                 onChange={(event) =>
                   setDraft((current) => ({ ...current, countText: event.target.value }))
                 }
-                className="w-28"
+                className="w-28 max-w-full font-mono tabular-nums"
               />
+            </div>
+            <div className="space-y-2">
+              <Label htmlFor="peptide-seconds">{peptidovkaStrings.secondsPerAaLabel}</Label>
+              <Input
+                id="peptide-seconds"
+                type="number"
+                inputMode="numeric"
+                min={0}
+                max={120}
+                step={1}
+                value={draft.secondsText}
+                onChange={(event) =>
+                  setDraft((current) => ({ ...current, secondsText: event.target.value }))
+                }
+                aria-invalid={!secondsValid}
+                aria-describedby="peptide-seconds-hint"
+                className="w-28 max-w-full font-mono tabular-nums"
+              />
+              <p id="peptide-seconds-hint" className="text-xs text-muted-foreground">
+                {testyStrings.secondsPerAaHint}
+              </p>
             </div>
             <div className="space-y-2">
               <Label htmlFor="peptide-min-length">{peptidovkaStrings.minLenLabel}</Label>
@@ -312,7 +371,7 @@ export function PeptidovkaTestCreatePage() {
                 onChange={(event) =>
                   setDraft((current) => ({ ...current, minLengthText: event.target.value }))
                 }
-                className="w-28"
+                className="w-28 max-w-full font-mono tabular-nums"
               />
             </div>
             <div className="space-y-2">
@@ -326,7 +385,30 @@ export function PeptidovkaTestCreatePage() {
                 onChange={(event) =>
                   setDraft((current) => ({ ...current, maxLengthText: event.target.value }))
                 }
-                className="w-28"
+                className="w-28 max-w-full font-mono tabular-nums"
+              />
+            </div>
+            <div className="space-y-2">
+              <Label htmlFor="peptide-backbone-bend">{peptidovkaStrings.backboneBendLabel}</Label>
+              <Input
+                id="peptide-backbone-bend"
+                type="text"
+                inputMode="decimal"
+                value={draft.backboneBendText}
+                onChange={(event) =>
+                  setDraft((current) => ({ ...current, backboneBendText: event.target.value }))
+                }
+                onBlur={() => {
+                  if (backboneBendValid) {
+                    setDraft((current) => ({
+                      ...current,
+                      backboneBendText: formatPeptideWeight(backboneBend),
+                    }))
+                  }
+                }}
+                aria-invalid={!backboneBendValid}
+                autoComplete="off"
+                className="w-28 max-w-full font-mono tabular-nums"
               />
             </div>
           </div>
@@ -403,7 +485,7 @@ export function PeptidovkaTestCreatePage() {
 
           <div className="space-y-2">
             <Label>{testyStrings.audienceLabel}</Label>
-            <div className="flex items-center gap-4">
+            <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
               <label className="flex cursor-pointer items-center gap-2 text-sm">
                 <input
                   type="radio"
@@ -634,10 +716,20 @@ function PeptidovkaAttemptDetail({
 
   return (
     <div className="space-y-3">
-      <p className="text-sm font-medium">{username}</p>
+      <div>
+        <p className="text-sm font-medium">{username}</p>
+        <p className="text-xs text-muted-foreground">
+          {testyStrings.backboneBendSummary.replace(
+            "{value}",
+            formatBackboneBend(test.backboneBend),
+          )}
+        </p>
+        <p className="text-xs text-muted-foreground">{formatSecondsPerAa(test.secondsPerAa)}</p>
+      </div>
       <ol className="space-y-3">
         {run.chains.map((chain, index) => {
           const structure = run.structures[index] ?? { smiles: "", nIndex: 0 }
+          const peptideBackbone = peptideBackboneForRender(run.peptideBackbones[index])
           const rawTyped = rows[index]?.typed ?? null
           // Older attempts stored the raw keystrokes ("pDWE"); show every
           // answer in the same uppercase form as the correct chain.
@@ -667,6 +759,7 @@ function PeptidovkaAttemptDetail({
                   smiles={structure.smiles}
                   orientationDeg={nLeftDeg(structure.smiles, structure.nIndex)}
                   monochrome={test.monochrome}
+                  peptideBackbone={peptideBackbone}
                   size={200}
                   title={peptidovkaStrings.structureLabel}
                   className="max-w-full"
@@ -677,6 +770,7 @@ function PeptidovkaAttemptDetail({
                   smiles={structure.smiles}
                   orientationDeg={nLeftDeg(structure.smiles, structure.nIndex)}
                   monochrome={test.monochrome}
+                  peptideBackbone={peptideBackbone}
                   chain={chain}
                 />
               </div>
@@ -818,6 +912,13 @@ export function PeptidovkaTestResultsPage() {
                         .replace("{min}", String(view.test.peptideMinLength))
                         .replace("{max}", String(view.test.peptideMaxLength))}
                     </span>
+                    <span className="block">
+                      {testyStrings.backboneBendSummary.replace(
+                        "{value}",
+                        formatBackboneBend(view.test.backboneBend),
+                      )}
+                    </span>
+                    <span className="block">{formatSecondsPerAa(view.test.secondsPerAa)}</span>
                   </CardDescription>
                   <div className="flex flex-wrap gap-1.5">
                     <Badge variant="secondary">

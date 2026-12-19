@@ -11,6 +11,7 @@ import {
 import { useToast } from "@/hooks/use-toast"
 import { cs } from "@/i18n/cs"
 import { exportStructureAsPng, exportStructureAsSvg } from "@/lib/molecules/render/export-structure"
+import type { PeptideBackboneLayout } from "@/lib/peptides/backbone"
 import { useThemeStore } from "@/stores/ui-store"
 
 type ExportFormat = "svg" | "png"
@@ -22,6 +23,12 @@ export interface PeptideExportMenuProps {
   /** N→C one-letter chain, used for the filename and the SVG title. */
   chain?: string
   fileName?: string
+  /**
+   * Backbone bending shared with the on-screen `StructureView`, so the
+   * exported SVG/PNG matches the question exactly. See
+   * `StructureViewProps.peptideBackbone`.
+   */
+  peptideBackbone?: PeptideBackboneLayout
   className?: string
 }
 
@@ -36,6 +43,7 @@ export function PeptideExportMenu({
   monochrome = false,
   chain,
   fileName,
+  peptideBackbone,
   className,
 }: PeptideExportMenuProps) {
   const [exporting, setExporting] = useState<ExportFormat | null>(null)
@@ -53,6 +61,7 @@ export function PeptideExportMenu({
       orientationDeg,
       monochrome,
       theme,
+      peptideBackbone,
       fileName: baseName,
       title: chain === undefined ? structureTitle : `${structureTitle} (${chain})`,
     }

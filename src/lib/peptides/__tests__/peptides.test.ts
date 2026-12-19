@@ -12,6 +12,7 @@ import {
   peptideSmiles,
   RESIDUES,
 } from "@/lib/peptides"
+import { defaultPeptidovkaWeight } from "@/lib/peptides/residues"
 import SEED_SOURCE from "../../../../src-tauri/src/db/biomolecule_seed.rs?raw"
 
 /** Canonical SMILES the RDKit way – what makes lens-vs-seed comparisons honest. */
@@ -38,6 +39,15 @@ expect(SEED.length, "all canonical and special amino acids are pinned by the rou
 
 beforeAll(async () => {
   await ensureRdkit()
+})
+
+it("defaults classic Peptidovka to all twenty standard residues, with U and O switched off", () => {
+  const defaults = SEED.map(({ slug }) => [slug, defaultPeptidovkaWeight(slug)] as const)
+  expect(defaults.filter(([, weight]) => weight === 1)).toHaveLength(20)
+  expect(defaults.filter(([, weight]) => weight === 0)).toEqual([
+    ["sec", 0],
+    ["pyl", 0],
+  ])
 })
 
 describe("peptideSmiles", () => {

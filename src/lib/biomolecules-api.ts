@@ -164,6 +164,8 @@ export interface PeptidovkaSettings {
   minLen: number
   maxLen: number
   secondsPerAa: number
+  /** Optional for older API responses; omitted means the straight layout. */
+  backboneBend?: number
   /** Amino-acid slug → weight (0-1); at least two entries must be positive. */
   weights: Record<string, number>
 }
@@ -276,13 +278,19 @@ export type PeptidovkaTestQuestionSet = "fixed" | "random"
 export interface PeptidovkaTest {
   id: string
   title: string
-  /** Amino-acid molecule slugs; each carries weight 1. */
+  /** Active amino-acid molecule slugs. */
   poolSlugs: string[]
+  /** Optional for older responses; a missing map or key means weight 1. */
+  poolWeights?: Record<string, number>
   peptideCount: number
+  /** Optional whole-test budget multiplier; zero means no personal timer. */
+  secondsPerAa?: number
   peptideMinLength: number
   peptideMaxLength: number
   questionSet: PeptidovkaTestQuestionSet
   monochrome: boolean
+  /** Optional for older API responses; omitted means today's straight layout. */
+  backboneBend?: number
   availableFrom: string
   availableTo: string
   seed: number
@@ -335,6 +343,8 @@ export interface PeptidovkaTestStudentView {
     attemptId: string
     seed: number
     startedAt: string
+    /** Personal whole-test cutoff; null or omitted means no personal timer. */
+    deadlineAt?: string | null
     submittedAt: string | null
     totalCount: number | null
     correctCount: number | null
@@ -352,6 +362,8 @@ export interface PeptidovkaTestStartResult {
   attemptId: string
   seed: number
   startedAt: string
+  /** Personal whole-test cutoff; null or omitted means no personal timer. */
+  deadlineAt?: string | null
   submittedAt: string | null
   totalCount: number | null
   correctCount: number | null
@@ -361,11 +373,17 @@ export interface PeptidovkaTestStartResult {
 export interface CreatePeptidovkaTestInput {
   title: string
   poolSlugs: string[]
+  /** Optional creation-time snapshot; keys must belong to the active pool. */
+  poolWeights?: Record<string, number>
   peptideCount: number
+  /** Optional whole-test budget multiplier; zero means no personal timer. */
+  secondsPerAa?: number
   peptideMinLength: number
   peptideMaxLength: number
   questionSet: PeptidovkaTestQuestionSet
   monochrome?: boolean
+  /** Optional for older callers; the server defaults and validates 0..=1. */
+  backboneBend?: number
   availableFrom: string
   availableTo: string
   /** Optional client-chosen seed; omitted means the server generates one. */

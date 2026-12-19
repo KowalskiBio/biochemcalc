@@ -11,6 +11,7 @@ import {
   isPeptideAnswerCorrect,
   type PeptidovkaTest,
   type PeptidovkaTestRun,
+  peptideBackboneForRender,
   peptidovkaTestPoolWeights,
   regradePeptidovkaAttempt,
 } from "@/lib/peptides/test"
@@ -45,7 +46,7 @@ function makeTest(overrides: Partial<PeptidovkaTest> = {}): PeptidovkaTest {
 function requireRun(
   test: Pick<
     PeptidovkaTest,
-    "poolSlugs" | "peptideCount" | "peptideMinLength" | "peptideMaxLength"
+    "poolSlugs" | "poolWeights" | "peptideCount" | "peptideMinLength" | "peptideMaxLength"
   >,
   attemptSeed: number,
   molecules: readonly BiomoleculeLike[] = MOLECULES,
@@ -68,6 +69,11 @@ describe("peptidovkaTestPoolWeights", () => {
   it("returns an empty record for an empty pool", () => {
     expect(peptidovkaTestPoolWeights(makeTest({ poolSlugs: [] }))).toEqual({})
   })
+
+  it("applies saved weights only to the frozen pool, defaulting omitted weights to 1", () => {
+    const test = makeTest({ poolSlugs: ["ala", "gly", "ser"], poolWeights: { ala: 0.25, pro: 1 } })
+    expect(peptidovkaTestPoolWeights(test)).toEqual({ ala: 0.25, gly: 1, ser: 1 })
+  })
 })
 
 describe("generatePeptidovkaTestRun", () => {
@@ -87,6 +93,38 @@ describe("generatePeptidovkaTestRun", () => {
     const forward = requireRun(makeTest({ poolSlugs: ["ala", "gly", "ser", "pro"] }), 99)
     const reversed = requireRun(makeTest({ poolSlugs: ["pro", "ser", "gly", "ala"] }), 99)
     expect(reversed).toEqual(forward)
+  })
+
+  it("keeps legacy seeds when explicitly assigning equal weights", () => {
+    const legacy = makeTest()
+    const uniform = makeTest({ poolWeights: { ala: 1, gly: 1, ser: 1, pro: 1 } })
+    expect(requireRun(uniform, 2531)).toEqual(requireRun(legacy, 2531))
+  })
+
+  it("uses saved relative weights, skipping zeroes even if no longer in the library", () => {
+    const test = makeTest({
+      poolSlugs: ["ala", "gly", "retired"],
+      poolWeights: { ala: 0.2, gly: 1, retired: 0 },
+      peptideCount: 20,
+      peptideMinLength: 20,
+      peptideMaxLength: 20,
+    })
+    const run = requireRun(test, 321)
+    const answer = run.chains.join("")
+    const alanine = answer.match(/A/g)?.length ?? 0
+    const glycine = answer.match(/G/g)?.length ?? 0
+    expect(alanine).toBeGreaterThan(0)
+    expect(glycine).toBeGreaterThan(3 * alanine)
+    expect(alanine + glycine).toBe(answer.length)
+    expect(requireRun(test, 321)).toEqual(run)
+  })
+
+  it("returns null for invalid weights instead of throwing in the generator", () => {
+    for (const weight of [-0.01, 1.01, Number.NaN]) {
+      expect(
+        generatePeptidovkaTestRun(makeTest({ poolWeights: { ala: weight } }), 5, MOLECULES),
+      ).toBeNull()
+    }
   })
 
   it("honours peptideCount and the length range", () => {
@@ -138,6 +176,32 @@ describe("generatePeptidovkaTestRun", () => {
         return oneLetter
       })
       expect(run.chains[index]).toBe(expectedChainLetters(oneLetters))
+    }
+  })
+
+  it("reuses each peptide seed for bend metadata without changing the material", () => {
+    const attemptSeed = 321
+    const baseline = requireRun(makeTest(), attemptSeed)
+    const bent = requireRun(makeTest({ backboneBend: 0.65 }), attemptSeed)
+
+    expect(bent.chains).toEqual(baseline.chains)
+    expect(bent.structures).toEqual(baseline.structures)
+    expect(baseline.peptideBackbones.map((backbone) => backbone.amount)).toEqual(
+      baseline.chains.map(() => 0),
+    )
+    expect(peptideBackboneForRender(undefined)).toBeUndefined()
+    expect(peptideBackboneForRender(baseline.peptideBackbones[0])).toBeUndefined()
+    expect(peptideBackboneForRender(bent.peptideBackbones[0])).toBe(bent.peptideBackbones[0])
+
+    const rng = createSeededRandom(attemptSeed)
+    for (let index = 0; index < bent.chains.length; index++) {
+      rng() // The existing length draw; bend generation adds no draw here.
+      const peptideSeed = Math.floor(rng() * 0x1_0000_0000)
+      expect(bent.peptideBackbones[index]).toEqual({
+        amount: 0.65,
+        seed: peptideSeed,
+        nIndex: bent.structures[index]?.nIndex,
+      })
     }
   })
 

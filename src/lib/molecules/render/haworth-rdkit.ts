@@ -494,7 +494,7 @@ function writeMolblockBondStereo(molblock: string, updates: Map<number, number>)
  * each disagreeing centre; RDKit reports only the original CIP codes for a
  * wedge-free drawing, so this keeps the round-tripped chemistry faithful.
  */
-function restoreStereochemistry(molblock: string, desired: Map<number, string>): string {
+export function restoreStereochemistry(molblock: string, desired: Map<number, string>): string {
   if (desired.size === 0) {
     return molblock
   }

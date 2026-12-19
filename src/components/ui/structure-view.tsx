@@ -7,6 +7,7 @@ import type { ProjectionHighlight } from "@/lib/molecules/render/projection-diff
 import { renderStructure } from "@/lib/molecules/render/render-structure"
 import type { StructureHighlight } from "@/lib/molecules/render/structure-diff"
 import { ensureRdkit } from "@/lib/molecules/render/rdkit-engine"
+import type { PeptideBackboneLayout } from "@/lib/peptides/backbone"
 import { cn } from "@/lib/utils"
 import { useThemeStore } from "@/stores/ui-store"
 
@@ -76,6 +77,17 @@ export interface StructureViewProps {
   difference?: StructureHighlight
   /** Declarative-projection counterpart of `difference`. */
   projectionDifference?: ProjectionHighlight
+  /**
+   * Educational depiction-only peptide backbone bending: deterministically
+   * fold the chain by reflecting C-terminal suffixes about rotatable
+   * backbone single bonds (N–Cα, Cα–C=O; never the amide C–N). `amount` 0 or
+   * an unset prop keeps the straight legacy drawing; 1 aims for many
+   * readable bends. While active the drawing is re-anchored N-left from the
+   * final coordinates inside the renderer, so `orientationDeg` does not
+   * apply (it can be a stale 0° from before RDKit finished loading).
+   * SMILES branch only – projections ignore it.
+   */
+  peptideBackbone?: PeptideBackboneLayout
   className?: string
   /** Accessible name; falls back to the SMILES string when omitted. */
   title?: string
@@ -188,6 +200,7 @@ function SmilesStructureView({
   theme,
   monochrome = false,
   difference,
+  peptideBackbone,
   className,
   title,
   onValidityChange,
@@ -254,6 +267,7 @@ function SmilesStructureView({
       haworth,
       fischer,
       difference,
+      peptideBackbone,
     })
     if (rendered === null) {
       setHasError(true)
@@ -281,6 +295,7 @@ function SmilesStructureView({
     resolvedTheme,
     monochrome,
     difference,
+    peptideBackbone,
     grow,
     maxWidth,
     haworth,

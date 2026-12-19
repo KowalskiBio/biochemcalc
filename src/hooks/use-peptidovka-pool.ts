@@ -13,6 +13,8 @@ import {
   nLeftOrientationDeg,
   peptideParts,
 } from "@/lib/peptides"
+import type { PeptideBackboneLayout } from "@/lib/peptides/backbone"
+import { defaultPeptidovkaWeight } from "@/lib/peptides/residues"
 import {
   useBiomoleculeDataLoaded,
   useBiomoleculeDataStore,
@@ -24,6 +26,7 @@ export interface PeptideDraw {
   slugs: string[]
   smiles: string
   orientationDeg: number
+  peptideBackbone?: PeptideBackboneLayout
   /** The N→C one-letter answer, already uppercased. */
   expected: string
   length: number
@@ -115,8 +118,8 @@ export function usePeptidovkaPool(mode: PeptidovkaMode) {
   }, [allMolecules])
 
   // The effective pool: every playable molecule not explicitly switched off.
-  // A missing saved weight means the default 1; explicit zero disables the
-  // molecule. Valid positive weights pass straight through to the generator's
+  // Missing weights use the defaults (U/O off). Valid positive weights
+  // pass straight through to the generator's
   // weighted sampling (0.5 = half as likely as 1). Iterating playable molecules
   // also drops stale slugs, stripped one-letter codes, and deleted molecules.
   const { pool, poolWeights } = useMemo(() => {
@@ -124,7 +127,7 @@ export function usePeptidovkaPool(mode: PeptidovkaMode) {
     const weights: Record<string, number> = {}
     if (modeSettings !== null) {
       for (const slug of playableBySlug.keys()) {
-        const weight = modeSettings.weights[slug] ?? 1
+        const weight = modeSettings.weights[slug] ?? defaultPeptidovkaWeight(slug)
         if (!Number.isFinite(weight) || weight <= 0 || weight > 1) continue
         slugs.push(slug)
         weights[slug] = weight
@@ -149,10 +152,21 @@ export function usePeptidovkaPool(mode: PeptidovkaMode) {
       if (parts === null) continue
       const letters = slugs.map((slug) => playableBySlug.get(slug))
       if (letters.some((letter) => letter === undefined)) continue
+      const amount = modeSettings.backboneBend ?? 0
+      const randomRotation = random[2] % 360
       return {
         slugs,
         smiles: parts.smiles,
-        orientationDeg: master ? random[2] % 360 : nLeftDeg(parts.smiles, parts.nIndex),
+        orientationDeg: master ? randomRotation : nLeftDeg(parts.smiles, parts.nIndex),
+        peptideBackbone:
+          amount > 0
+            ? {
+                amount,
+                seed: random[1],
+                nIndex: parts.nIndex,
+                rotationDeg: master ? randomRotation : undefined,
+              }
+            : undefined,
         expected: expectedChainLetters(letters as string[]),
         length,
         timeLimitSeconds: modeSettings.secondsPerAa * length,

@@ -28,7 +28,7 @@ use crate::db::DbError;
 use chrono::{DateTime, Utc};
 use rusqlite::{Connection, OptionalExtension};
 use serde::Deserialize;
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use uuid::Uuid;
 
 const MAX_CATEGORY_NAME_CHARS: usize = 80;
@@ -68,6 +68,9 @@ const PEPTIDOVKA_MIN_LEN_FLOOR: i64 = 2;
 const PEPTIDOVKA_MAX_LEN_CEILING: i64 = 20;
 const PEPTIDOVKA_SECONDS_PER_AA_MIN: i64 = 3;
 const PEPTIDOVKA_SECONDS_PER_AA_MAX: i64 = 120;
+/// New assigned tests default to a timed run; teachers can explicitly pick
+/// 0 for unlimited. Pre-v73 tests stay unlimited via the migration default.
+const PEPTIDOVKA_TEST_DEFAULT_SECONDS_PER_AA: i64 = 15;
 
 /// Teacher-created Biomolekuly tests: title cap and the quiz-length bounds.
 /// The question-type ids mirror the frontend quiz config's canonical list.
@@ -1615,6 +1618,8 @@ pub struct PeptidovkaSettings {
     pub seconds_per_aa: i64,
     /// Amino-acid slug → weight, as stored.
     pub weights: HashMap<String, f64>,
+    /// Backbone layout amount in `0..=1`; 0 is today's straight renderer.
+    pub backbone_bend: f64,
 }
 
 #[derive(Debug, Deserialize)]
@@ -1630,6 +1635,10 @@ pub struct UpdatePeptidovkaSettingsPayload {
     /// same `Validation` error as the other bounds instead of a deserialization
     /// failure at the HTTP edge.
     pub weights: serde_json::Value,
+    /// Omitted by older clients. A present value replaces the stored bend; an
+    /// omitted value preserves it (and defaults to 0 for a new row).
+    #[serde(default)]
+    pub backbone_bend: Option<f64>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -1650,6 +1659,20 @@ fn validate_peptidovka_mode(mode: &str) -> Result<&str, DbError> {
     } else {
         Err(DbError::Validation(format!(
             "Invalid peptidovka mode: {mode}"
+        )))
+    }
+}
+
+/// Seconds per amino acid: 0 means unlimited, otherwise the classic
+/// inclusive 3..=120 range. Shared by normal-mode settings and assigned tests.
+fn validate_peptidovka_seconds_per_aa(value: i64) -> Result<(), DbError> {
+    if value == 0
+        || (PEPTIDOVKA_SECONDS_PER_AA_MIN..=PEPTIDOVKA_SECONDS_PER_AA_MAX).contains(&value)
+    {
+        Ok(())
+    } else {
+        Err(DbError::Validation(format!(
+            "Seconds per amino acid must be 0 (unlimited) or {PEPTIDOVKA_SECONDS_PER_AA_MIN}-{PEPTIDOVKA_SECONDS_PER_AA_MAX}"
         )))
     }
 }
@@ -1699,9 +1722,9 @@ fn validate_peptidovka_weights(
 
 /// Both modes' settings, Učeň first.
 pub fn do_list_peptidovka_settings(conn: &Connection) -> Result<Vec<PeptidovkaSettings>, DbError> {
-    let rows: Vec<(String, i64, i64, i64, String)> = {
+    let rows: Vec<(String, i64, i64, i64, String, f64)> = {
         let mut stmt = conn.prepare(
-            "SELECT mode, min_len, max_len, seconds_per_aa, weights
+            "SELECT mode, min_len, max_len, seconds_per_aa, weights, backbone_bend
              FROM peptidovka_settings
              ORDER BY CASE mode WHEN 'ucen' THEN 0 ELSE 1 END, mode",
         )?;
@@ -1712,20 +1735,24 @@ pub fn do_list_peptidovka_settings(conn: &Connection) -> Result<Vec<PeptidovkaSe
                 row.get::<_, i64>(2)?,
                 row.get::<_, i64>(3)?,
                 row.get::<_, String>(4)?,
+                row.get::<_, f64>(5)?,
             ))
         })?;
         mapped.collect::<rusqlite::Result<Vec<_>>>()?
     };
     rows.into_iter()
-        .map(|(mode, min_len, max_len, seconds_per_aa, weights_json)| {
-            Ok(PeptidovkaSettings {
-                mode,
-                min_len,
-                max_len,
-                seconds_per_aa,
-                weights: serde_json::from_str(&weights_json)?,
-            })
-        })
+        .map(
+            |(mode, min_len, max_len, seconds_per_aa, weights_json, backbone_bend)| {
+                Ok(PeptidovkaSettings {
+                    mode,
+                    min_len,
+                    max_len,
+                    seconds_per_aa,
+                    weights: serde_json::from_str(&weights_json)?,
+                    backbone_bend,
+                })
+            },
+        )
         .collect()
 }
 
@@ -1753,32 +1780,46 @@ pub fn do_update_peptidovka_settings(
             "Maximum length must be at most {PEPTIDOVKA_MAX_LEN_CEILING}"
         )));
     }
-    if !(PEPTIDOVKA_SECONDS_PER_AA_MIN..=PEPTIDOVKA_SECONDS_PER_AA_MAX)
-        .contains(&payload.seconds_per_aa)
-    {
-        return Err(DbError::Validation(format!(
-            "Seconds per amino acid must be {PEPTIDOVKA_SECONDS_PER_AA_MIN}-{PEPTIDOVKA_SECONDS_PER_AA_MAX}"
-        )));
-    }
+    validate_peptidovka_seconds_per_aa(payload.seconds_per_aa)?;
     // Validation happens before any write, so a rejected payload leaves the
     // mode's stored settings untouched.
     let weights = validate_peptidovka_weights(payload.weights)?;
     let weights_json = serde_json::to_string(&weights)?;
+    let backbone_bend = match payload.backbone_bend {
+        Some(bend) => {
+            if !bend.is_finite() || !(0.0..=1.0).contains(&bend) {
+                return Err(DbError::Validation(
+                    "backboneBend must be a finite number between 0 and 1".into(),
+                ));
+            }
+            bend
+        }
+        None => conn
+            .query_row(
+                "SELECT backbone_bend FROM peptidovka_settings WHERE mode = ?1",
+                [&mode],
+                |row| row.get::<_, f64>(0),
+            )
+            .optional()?
+            .unwrap_or(0.0),
+    };
     conn.execute(
         "INSERT INTO peptidovka_settings
-             (mode, min_len, max_len, seconds_per_aa, weights)
-         VALUES (?1, ?2, ?3, ?4, ?5)
+             (mode, min_len, max_len, seconds_per_aa, weights, backbone_bend)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6)
          ON CONFLICT(mode) DO UPDATE SET
              min_len = excluded.min_len,
              max_len = excluded.max_len,
              seconds_per_aa = excluded.seconds_per_aa,
-             weights = excluded.weights",
+             weights = excluded.weights,
+             backbone_bend = excluded.backbone_bend",
         rusqlite::params![
             mode,
             payload.min_len,
             payload.max_len,
             payload.seconds_per_aa,
-            weights_json
+            weights_json,
+            backbone_bend
         ],
     )?;
     let detail = format!(
@@ -1992,6 +2033,12 @@ fn parse_json_string_array(raw: &serde_json::Value, field: &str) -> Result<Vec<S
 /// ALL students (the same as an explicit `[]`).
 fn empty_json_array() -> serde_json::Value {
     serde_json::Value::Array(Vec::new())
+}
+
+/// `#[serde(default = ...)]` for new assigned tests: omitted `secondsPerAa`
+/// means a 15 s/AA timer, while an explicit 0 stays unlimited.
+fn default_peptidovka_test_seconds_per_aa() -> i64 {
+    PEPTIDOVKA_TEST_DEFAULT_SECONDS_PER_AA
 }
 
 /// Every targeted code must be an existing student invite code. Unknown codes
@@ -2467,12 +2514,22 @@ pub fn do_submit_biomolecule_test_attempt(
 pub struct PeptidovkaTestView {
     pub id: String,
     pub title: String,
+    /// Active amino-acid slugs. Legacy rows are uniform; new rows can carry
+    /// per-slug probabilities in `pool_weights`.
     pub pool_slugs: Vec<String>,
+    /// Active amino-acid slug → weight in `0..=1`. Every returned slug has an
+    /// entry; a missing stored key means the legacy weight 1.
+    pub pool_weights: BTreeMap<String, f64>,
     pub peptide_count: i64,
     pub peptide_min_length: i64,
     pub peptide_max_length: i64,
     pub question_set: String,
     pub monochrome: bool,
+    /// Seconds per amino acid; 0 means no personal time limit (the
+    /// availability window still applies), otherwise 3..=120.
+    pub seconds_per_aa: i64,
+    /// Teacher-selected backbone bend in `0..=1`; layout metadata only.
+    pub backbone_bend: f64,
     pub available_from: String,
     pub available_to: String,
     /// Teacher-only: students get the seed of their own attempt instead.
@@ -2535,6 +2592,9 @@ pub struct PeptidovkaTestAttemptView {
     pub attempt_id: String,
     pub seed: i64,
     pub started_at: String,
+    /// Personal timed-test cutoff (started_at + seconds_per_aa × generated
+    /// length sum); null when the test is untimed. Availability is separate.
+    pub deadline_at: Option<String>,
     pub submitted_at: Option<String>,
     pub total_count: Option<i64>,
     pub correct_count: Option<i64>,
@@ -2560,6 +2620,9 @@ pub struct PeptidovkaTestStartResult {
     pub attempt_id: String,
     pub seed: i64,
     pub started_at: String,
+    /// Personal timed-test cutoff (started_at + seconds_per_aa × generated
+    /// length sum); null when the test is untimed. Availability is separate.
+    pub deadline_at: Option<String>,
     pub submitted_at: Option<String>,
     pub total_count: Option<i64>,
     pub correct_count: Option<i64>,
@@ -2573,12 +2636,23 @@ pub struct CreatePeptidovkaTestPayload {
     /// the same `Validation` error as the other bounds.
     #[serde(default)]
     pub pool_slugs: serde_json::Value,
+    /// Optional slug → probability map. Missing map/keys mean weight 1, so an
+    /// older client keeps its legacy uniform pool.
+    #[serde(default)]
+    pub pool_weights: Option<serde_json::Value>,
     pub peptide_count: i64,
     pub peptide_min_length: i64,
     pub peptide_max_length: i64,
     pub question_set: String,
     #[serde(default)]
     pub monochrome: bool,
+    /// Seconds per amino acid; omitted means 15. Explicit 0 means no personal
+    /// time limit (the availability window still applies).
+    #[serde(default = "default_peptidovka_test_seconds_per_aa")]
+    pub seconds_per_aa: i64,
+    /// Teacher-selected backbone bend; omitted means 0 (today's layout).
+    #[serde(default)]
+    pub backbone_bend: f64,
     pub available_from: String,
     pub available_to: String,
     /// Optional client-chosen reproducibility seed; omitted means server-side.
@@ -2621,16 +2695,190 @@ fn peptidovka_test_is_open(test: &PeptidovkaTestRecord, now: DateTime<Utc>) -> b
     }
 }
 
+/// One mulberry32 output, bit-for-bit with `createSeededRandom` in
+/// src/lib/molecules/quiz/random.ts. JS bitwise/Math.imul operations keep the
+/// low 32 bits, so Rust wrapping arithmetic on u32 is the same generator.
+fn mulberry32_next(state: &mut u32) -> u32 {
+    *state = state.wrapping_add(0x6d2b79f5);
+    let mut t = *state;
+    t = (t ^ (t >> 15)).wrapping_mul(t | 1);
+    t ^= t.wrapping_add((t ^ (t >> 7)).wrapping_mul(t | 61));
+    t ^ (t >> 14)
+}
+
+/// The peptide lengths generated for one attempt seed, exactly as
+/// `generatePeptidovkaTestRun` does in src/lib/peptides/test.ts: per question,
+/// draw the length first, then advance one more output for the per-peptide
+/// sequence seed (the value itself does not affect lengths). Lengths do not
+/// depend on pool weights. `u64(output) * u64(span) >> 32` is the same as
+/// `floor(rng() * span)` because the RNG output is a u32 divided by 2^32.
+/// Returns None for a malformed stored configuration.
+fn peptidovka_generated_lengths(
+    seed: i64,
+    peptide_count: i64,
+    min_length: i64,
+    max_length: i64,
+) -> Option<Vec<i64>> {
+    // Enforce the same bounds as test creation before sizing the allocation or
+    // multiplying the RNG output, so a malformed stored row cannot make this
+    // helper allocate unbounded memory or overflow.
+    if !(1..=PEPTIDOVKA_TEST_MAX_COUNT).contains(&peptide_count)
+        || !(PEPTIDOVKA_TEST_MIN_LENGTH..=PEPTIDOVKA_TEST_MAX_LENGTH).contains(&min_length)
+        || !(PEPTIDOVKA_TEST_MIN_LENGTH..=PEPTIDOVKA_TEST_MAX_LENGTH).contains(&max_length)
+        || min_length > max_length
+    {
+        return None;
+    }
+    let span = u64::try_from(max_length - min_length + 1).ok()?;
+    // The seed crosses JSON as an IEEE-754 double before JS applies `>>> 0`, so
+    // round through f64 first. Raw `seed as u32` would keep the low bits of the
+    // exact i64 and diverge for values beyond JS's safe-integer range.
+    let mut state = (seed as f64).rem_euclid(4_294_967_296.0) as u32;
+    let mut lengths = Vec::with_capacity(usize::try_from(peptide_count).ok()?);
+    for _ in 0..peptide_count {
+        let length_output = u64::from(mulberry32_next(&mut state));
+        let offset = i64::try_from((length_output * span) >> 32).ok()?;
+        lengths.push(min_length.checked_add(offset)?);
+        // The per-peptide sequence seed: one draw, intentionally unused here.
+        let _ = mulberry32_next(&mut state);
+    }
+    Some(lengths)
+}
+
+fn peptidovka_generated_length_sum(
+    seed: i64,
+    peptide_count: i64,
+    min_length: i64,
+    max_length: i64,
+) -> Option<i64> {
+    peptidovka_generated_lengths(seed, peptide_count, min_length, max_length)?
+        .into_iter()
+        .try_fold(0_i64, i64::checked_add)
+}
+
+/// Personal cutoff for a timed assigned test: persisted started_at plus
+/// seconds_per_aa × the generated length sum. Untimed tests (and legacy rows
+/// with seconds_per_aa = 0) have no personal cutoff; only availability applies.
+fn peptidovka_personal_deadline(
+    test: &PeptidovkaTestRecord,
+    attempt: &PeptidovkaTestAttemptRecord,
+) -> Result<Option<DateTime<Utc>>, DbError> {
+    if test.seconds_per_aa == 0 {
+        return Ok(None);
+    }
+    let Some(total_length) = peptidovka_generated_length_sum(
+        attempt.seed,
+        test.peptide_count,
+        test.peptide_min_length,
+        test.peptide_max_length,
+    ) else {
+        return Ok(None);
+    };
+    let total_seconds = test.seconds_per_aa.saturating_mul(total_length);
+    Ok(Some(
+        stored_instant(&attempt.started_at)? + chrono::Duration::seconds(total_seconds),
+    ))
+}
+
+/// Validate the teacher's selected pool and optional per-slug probabilities.
+///
+/// `poolSlugs` stays the backward-compatible source of truth: it must still
+/// name at least two real molecules. `poolWeights` may only mention selected
+/// slugs, and omitted keys inherit weight 1. Zero-weight selections are
+/// removed from the persisted active pool; at least two distinct positive
+/// (therefore playable) slugs must remain.
+fn resolve_peptidovka_test_pool(
+    conn: &Connection,
+    raw_slugs: &serde_json::Value,
+    raw_weights: Option<serde_json::Value>,
+) -> Result<(Vec<String>, BTreeMap<String, f64>), DbError> {
+    let selected = parse_json_string_array(raw_slugs, "poolSlugs")?;
+    if selected.len() < PEPTIDOVKA_TEST_MIN_POOL {
+        return Err(DbError::Validation(format!(
+            "poolSlugs must include at least {PEPTIDOVKA_TEST_MIN_POOL} molecules"
+        )));
+    }
+    let mut selected_set = HashSet::with_capacity(selected.len());
+    for slug in &selected {
+        if slug.is_empty() || !BiomoleculeRepo::molecule_slug_exists(conn, slug)? {
+            return Err(DbError::Validation(format!(
+                "Unknown molecule slug: {slug}"
+            )));
+        }
+        selected_set.insert(slug.as_str());
+    }
+
+    // Start from the legacy uniform interpretation, then apply only the
+    // explicitly supplied probabilities.
+    let mut weights: BTreeMap<String, f64> =
+        selected.iter().map(|slug| (slug.clone(), 1.0)).collect();
+    if let Some(raw_weights) = raw_weights {
+        let object = raw_weights.as_object().ok_or_else(|| {
+            DbError::Validation(
+                "poolWeights must be a JSON object mapping amino-acid slugs to weights".into(),
+            )
+        })?;
+        for (key, value) in object {
+            let slug = key.trim();
+            if slug.is_empty() || !selected_set.contains(slug) {
+                return Err(DbError::Validation(format!(
+                    "poolWeights key is not in poolSlugs: {slug}"
+                )));
+            }
+            let weight = value.as_f64().ok_or_else(|| {
+                DbError::Validation(format!("Weight for {slug} must be a number"))
+            })?;
+            if !weight.is_finite() || !(0.0..=1.0).contains(&weight) {
+                return Err(DbError::Validation(format!(
+                    "Weight for {slug} must be a number between 0 and 1"
+                )));
+            }
+            weights.insert(slug.to_string(), weight);
+        }
+    }
+
+    let active_weights: BTreeMap<String, f64> = weights
+        .into_iter()
+        .filter(|(_, weight)| *weight > 0.0)
+        .collect();
+    if active_weights.len() < PEPTIDOVKA_TEST_MIN_POOL {
+        return Err(DbError::Validation(
+            "At least two selected amino acids must have a weight above 0".into(),
+        ));
+    }
+    let active_slugs = selected
+        .into_iter()
+        .filter(|slug| active_weights.contains_key(slug))
+        .collect();
+    Ok((active_slugs, active_weights))
+}
+
 fn peptidovka_test_view(record: &PeptidovkaTestRecord) -> Result<PeptidovkaTestView, DbError> {
+    let pool_slugs: Vec<String> = serde_json::from_str(&record.pool_slugs)?;
+    let stored_weights: BTreeMap<String, f64> = serde_json::from_str(&record.pool_weights)?;
+    // Missing keys are the legacy uniform weight 1. Only active pool slugs
+    // belong in the returned map, even if an old row has an extra stale key.
+    let pool_weights = pool_slugs
+        .iter()
+        .map(|slug| {
+            (
+                slug.clone(),
+                stored_weights.get(slug).copied().unwrap_or(1.0),
+            )
+        })
+        .collect();
     Ok(PeptidovkaTestView {
         id: record.id.to_string(),
         title: record.title.clone(),
-        pool_slugs: serde_json::from_str(&record.pool_slugs)?,
+        pool_slugs,
+        pool_weights,
         peptide_count: record.peptide_count,
         peptide_min_length: record.peptide_min_length,
         peptide_max_length: record.peptide_max_length,
         question_set: record.question_set.clone(),
         monochrome: record.monochrome,
+        seconds_per_aa: record.seconds_per_aa,
+        backbone_bend: record.backbone_bend,
         available_from: record.available_from.clone(),
         available_to: record.available_to.clone(),
         seed: Some(record.seed),
@@ -2673,16 +2921,42 @@ fn peptidovka_roster_view(row: &PeptidovkaTestRosterRow) -> PeptidovkaTestRoster
     }
 }
 
-fn peptidovka_attempt_view(record: &PeptidovkaTestAttemptRecord) -> PeptidovkaTestAttemptView {
-    PeptidovkaTestAttemptView {
+fn peptidovka_attempt_view(
+    test: &PeptidovkaTestRecord,
+    record: &PeptidovkaTestAttemptRecord,
+) -> Result<PeptidovkaTestAttemptView, DbError> {
+    Ok(PeptidovkaTestAttemptView {
         attempt_id: record.id.to_string(),
         seed: record.seed,
         started_at: record.started_at.clone(),
+        deadline_at: peptidovka_personal_deadline(test, record)?
+            .map(|deadline| deadline.to_rfc3339()),
         submitted_at: record.submitted_at.clone(),
         total_count: record.total_count,
         correct_count: record.correct_count,
         detail_json: record.detail_json.clone(),
-    }
+    })
+}
+
+/// Shared start/resume response so both paths compute the personal cutoff
+/// from the same persisted attempt seed and started_at.
+fn peptidovka_start_result(
+    status: &str,
+    test: &PeptidovkaTestRecord,
+    attempt: PeptidovkaTestAttemptRecord,
+) -> Result<PeptidovkaTestStartResult, DbError> {
+    let deadline_at =
+        peptidovka_personal_deadline(test, &attempt)?.map(|deadline| deadline.to_rfc3339());
+    Ok(PeptidovkaTestStartResult {
+        status: status.to_string(),
+        attempt_id: attempt.id.to_string(),
+        seed: attempt.seed,
+        started_at: attempt.started_at,
+        deadline_at,
+        submitted_at: attempt.submitted_at,
+        total_count: attempt.total_count,
+        correct_count: attempt.correct_count,
+    })
 }
 
 /// Teacher-only (the HTTP layer gates it). Everything is validated before the
@@ -2699,19 +2973,8 @@ pub fn do_create_peptidovka_test(
         )));
     }
 
-    let pool_slugs = parse_json_string_array(&payload.pool_slugs, "poolSlugs")?;
-    if pool_slugs.len() < PEPTIDOVKA_TEST_MIN_POOL {
-        return Err(DbError::Validation(format!(
-            "poolSlugs must include at least {PEPTIDOVKA_TEST_MIN_POOL} molecules"
-        )));
-    }
-    for slug in &pool_slugs {
-        if slug.is_empty() || !BiomoleculeRepo::molecule_slug_exists(conn, slug)? {
-            return Err(DbError::Validation(format!(
-                "Unknown molecule slug: {slug}"
-            )));
-        }
-    }
+    let (pool_slugs, pool_weights) =
+        resolve_peptidovka_test_pool(conn, &payload.pool_slugs, payload.pool_weights)?;
 
     if !(1..=PEPTIDOVKA_TEST_MAX_COUNT).contains(&payload.peptide_count) {
         return Err(DbError::Validation(format!(
@@ -2739,6 +3002,13 @@ pub fn do_create_peptidovka_test(
         )));
     }
 
+    if !payload.backbone_bend.is_finite() || !(0.0..=1.0).contains(&payload.backbone_bend) {
+        return Err(DbError::Validation(
+            "backboneBend must be a finite number between 0 and 1".into(),
+        ));
+    }
+    validate_peptidovka_seconds_per_aa(payload.seconds_per_aa)?;
+
     let available_from = parse_client_instant("availableFrom", &payload.available_from)?;
     let available_to = parse_client_instant("availableTo", &payload.available_to)?;
     if available_from >= available_to {
@@ -2765,10 +3035,13 @@ pub fn do_create_peptidovka_test(
             peptide_max_length: payload.peptide_max_length,
             question_set: question_set.to_string(),
             monochrome: payload.monochrome,
+            seconds_per_aa: payload.seconds_per_aa,
+            backbone_bend: payload.backbone_bend,
             available_from: available_from.to_rfc3339(),
             available_to: available_to.to_rfc3339(),
             seed,
             assigned_codes: serde_json::to_string(&assigned_codes)?,
+            pool_weights: serde_json::to_string(&pool_weights)?,
         },
     )?;
 
@@ -2883,7 +3156,10 @@ pub fn do_list_available_peptidovka_tests(
         }
         views.push(PeptidovkaTestStudentView {
             test: student_peptidovka_test_view(&record)?,
-            attempt: attempt.as_ref().map(peptidovka_attempt_view),
+            attempt: attempt
+                .as_ref()
+                .map(|attempt| peptidovka_attempt_view(&record, attempt))
+                .transpose()?,
             server_now: server_now.clone(),
         });
     }
@@ -2911,15 +3187,7 @@ pub fn do_start_peptidovka_test_attempt(
     }
 
     if let Some(attempt) = PeptidovkaTestRepo::find_attempt(conn, test_id, student_id)? {
-        return Ok(PeptidovkaTestStartResult {
-            status: "exists".into(),
-            attempt_id: attempt.id.to_string(),
-            seed: attempt.seed,
-            started_at: attempt.started_at,
-            submitted_at: attempt.submitted_at,
-            total_count: attempt.total_count,
-            correct_count: attempt.correct_count,
-        });
+        return peptidovka_start_result("exists", &test, attempt);
     }
 
     let seed = if test.question_set == "fixed" {
@@ -2928,15 +3196,7 @@ pub fn do_start_peptidovka_test_attempt(
         generate_test_seed()
     };
     let attempt = PeptidovkaTestRepo::insert_attempt(conn, test_id, student_id, seed)?;
-    Ok(PeptidovkaTestStartResult {
-        status: "started".into(),
-        attempt_id: attempt.id.to_string(),
-        seed: attempt.seed,
-        started_at: attempt.started_at,
-        submitted_at: None,
-        total_count: None,
-        correct_count: None,
-    })
+    peptidovka_start_result("started", &test, attempt)
 }
 
 /// Submit one attempt. Ownership and the grace deadline are checked first; an
@@ -2983,7 +3243,15 @@ pub fn do_submit_peptidovka_test_attempt(
             return Err(DbError::Validation("Invalid test detail".into()));
         }
     }
-    let deadline = stored_instant(&available_to)? + chrono::Duration::seconds(SUBMIT_GRACE_SECONDS);
+    // The personal timed-test cutoff and the availability close both bound the
+    // submission; the earlier one wins, then the shared grace is applied.
+    // Untimed/legacy tests have no personal cutoff and keep the old rule.
+    let availability_close = stored_instant(&available_to)?;
+    let effective_close = match peptidovka_personal_deadline(&test, &attempt)? {
+        Some(personal) => availability_close.min(personal),
+        None => availability_close,
+    };
+    let deadline = effective_close + chrono::Duration::seconds(SUBMIT_GRACE_SECONDS);
     if Utc::now() > deadline {
         return Err(DbError::Validation("deadline passed".into()));
     }
@@ -4620,6 +4888,8 @@ mod tests {
         assert_eq!(settings[0].weights.get("ala"), Some(&1.0));
         assert!(settings[0].weights.values().all(|weight| *weight == 1.0));
         assert_eq!(settings[0].weights, settings[1].weights);
+        assert_eq!(settings[0].backbone_bend, 0.0);
+        assert_eq!(settings[1].backbone_bend, 0.0);
     }
 
     #[test]
@@ -4636,6 +4906,7 @@ mod tests {
                     max_len,
                     seconds_per_aa: 30,
                     weights: serde_json::json!({"ala": 1.0, "gly": 0.5}),
+                    backbone_bend: Some(0.25),
                 },
             )
             .expect("update");
@@ -4650,6 +4921,7 @@ mod tests {
         assert_eq!(ucen.seconds_per_aa, 30);
         assert_eq!(ucen.weights.get("ala"), Some(&1.0));
         assert_eq!(ucen.weights.get("gly"), Some(&0.5));
+        assert_eq!(ucen.backbone_bend, 0.25);
 
         let mistr = settings
             .iter()
@@ -4658,6 +4930,107 @@ mod tests {
         assert_eq!((mistr.min_len, mistr.max_len), (4, 9));
         assert_eq!(mistr.seconds_per_aa, 30);
         assert_eq!(mistr.weights, ucen.weights);
+        assert_eq!(mistr.backbone_bend, 0.25);
+    }
+
+    /// An older client does not know `backboneBend`; its settings save must not
+    /// reset the teacher's bend. A new client can explicitly set it.
+    #[test]
+    fn peptidovka_settings_omitted_bend_preserves_the_saved_value() {
+        let conn = setup_conn();
+        let teacher = teacher_id(&conn);
+        let base = |bend| UpdatePeptidovkaSettingsPayload {
+            mode: "ucen".into(),
+            min_len: 4,
+            max_len: 8,
+            seconds_per_aa: 20,
+            weights: serde_json::json!({"ala": 1.0, "gly": 0.5}),
+            backbone_bend: bend,
+        };
+
+        do_update_peptidovka_settings(&conn, &teacher, base(Some(0.6)))
+            .expect("set bend explicitly");
+        do_update_peptidovka_settings(&conn, &teacher, base(None)).expect("older client update");
+        let settings = do_list_peptidovka_settings(&conn).expect("settings");
+        let ucen = settings.iter().find(|s| s.mode == "ucen").expect("ucen");
+        assert_eq!(ucen.backbone_bend, 0.6);
+        assert_eq!(ucen.weights.get("gly"), Some(&0.5));
+
+        do_update_peptidovka_settings(&conn, &teacher, base(Some(0.0))).expect("explicit zero");
+        let settings = do_list_peptidovka_settings(&conn).expect("settings");
+        assert_eq!(
+            settings
+                .iter()
+                .find(|s| s.mode == "ucen")
+                .expect("ucen")
+                .backbone_bend,
+            0.0
+        );
+    }
+
+    /// 0 is a real setting (unlimited time), not an omitted value: it must be
+    /// persisted and must not disturb the other mode or later reads.
+    #[test]
+    fn peptidovka_settings_zero_seconds_is_unlimited_and_is_preserved() {
+        let conn = setup_conn();
+        let teacher = teacher_id(&conn);
+        let settings_payload = |mode: &str, seconds_per_aa| UpdatePeptidovkaSettingsPayload {
+            mode: mode.into(),
+            min_len: 4,
+            max_len: 8,
+            seconds_per_aa,
+            weights: serde_json::json!({"ala": 1.0, "gly": 0.5}),
+            backbone_bend: None,
+        };
+
+        do_update_peptidovka_settings(&conn, &teacher, settings_payload("ucen", 0))
+            .expect("zero means unlimited");
+        do_update_peptidovka_settings(&conn, &teacher, settings_payload("mistr", 30))
+            .expect("other mode update");
+
+        let settings = do_list_peptidovka_settings(&conn).expect("settings");
+        let ucen = settings.iter().find(|s| s.mode == "ucen").expect("ucen");
+        assert_eq!(ucen.seconds_per_aa, 0);
+        assert_eq!(ucen.min_len, 4, "the saved row is otherwise untouched");
+        let mistr = settings.iter().find(|s| s.mode == "mistr").expect("mistr");
+        assert_eq!(mistr.seconds_per_aa, 30);
+
+        let stored: i64 = conn
+            .query_row(
+                "SELECT seconds_per_aa FROM peptidovka_settings WHERE mode = 'ucen'",
+                [],
+                |row| row.get(0),
+            )
+            .expect("stored timer");
+        assert_eq!(stored, 0);
+    }
+
+    #[test]
+    fn peptidovka_settings_rejects_invalid_backbone_bend_without_writing() {
+        let conn = setup_conn();
+        let teacher = teacher_id(&conn);
+        for bend in [-0.01_f64, 1.01, f64::NAN, f64::INFINITY] {
+            let result = do_update_peptidovka_settings(
+                &conn,
+                &teacher,
+                UpdatePeptidovkaSettingsPayload {
+                    mode: "ucen".into(),
+                    min_len: 3,
+                    max_len: 6,
+                    seconds_per_aa: 15,
+                    weights: serde_json::json!({"ala": 1.0, "gly": 1.0}),
+                    backbone_bend: Some(bend),
+                },
+            );
+            assert!(
+                matches!(result, Err(DbError::Validation(_))),
+                "bend {bend} must be rejected"
+            );
+        }
+        let settings = do_list_peptidovka_settings(&conn).expect("settings");
+        let ucen = settings.iter().find(|s| s.mode == "ucen").expect("ucen");
+        assert_eq!(ucen.backbone_bend, 0.0, "rejected updates write nothing");
+        assert_eq!(ucen.weights.len(), 20, "weights stay at their defaults");
     }
 
     #[test]
@@ -4678,6 +5051,7 @@ mod tests {
                     max_len,
                     seconds_per_aa,
                     weights,
+                    backbone_bend: None,
                 },
             )
         };
@@ -4699,13 +5073,30 @@ mod tests {
             matches!(update("ucen", 3, 21, 15, aa()), Err(DbError::Validation(_))),
             "maximum length above 20 must be rejected"
         );
-        assert!(
-            matches!(update("ucen", 3, 6, 2, aa()), Err(DbError::Validation(_))),
-            "seconds per amino acid below 3 must be rejected"
-        );
+        for seconds in [-1_i64, 1, 2] {
+            assert!(
+                matches!(
+                    update("ucen", 3, 6, seconds, aa()),
+                    Err(DbError::Validation(_))
+                ),
+                "seconds per amino acid {seconds} must be rejected (0 or 3..=120)"
+            );
+        }
         assert!(
             matches!(update("ucen", 3, 6, 121, aa()), Err(DbError::Validation(_))),
             "seconds per amino acid above 120 must be rejected"
+        );
+        assert!(
+            update("ucen", 3, 6, 0, aa()).is_ok(),
+            "zero seconds means unlimited and must be accepted"
+        );
+        assert!(
+            update("ucen", 3, 6, 3, aa()).is_ok(),
+            "the lower bounded value stays valid"
+        );
+        assert!(
+            update("ucen", 3, 6, 120, aa()).is_ok(),
+            "the upper bounded value stays valid"
         );
     }
 
@@ -4727,6 +5118,7 @@ mod tests {
                 max_len: 8,
                 seconds_per_aa: 20,
                 weights: serde_json::json!({"ala": 1.0, "gly": 0.5}),
+                backbone_bend: None,
             },
         )
         .expect("baseline");
@@ -4766,6 +5158,7 @@ mod tests {
                     max_len: 5,
                     seconds_per_aa: 30,
                     weights: bad.clone(),
+                    backbone_bend: None,
                 },
             );
             assert!(
@@ -4847,6 +5240,7 @@ mod tests {
                             max_len: 6,
                             seconds_per_aa: 15,
                             weights: serde_json::json!({"ala": 1.0, "gly": 1.0}),
+                            backbone_bend: None,
                         },
                     ),
                     Err(DbError::Validation(_))
@@ -5000,6 +5394,7 @@ mod tests {
                     "gly": 0.5,
                     "nesmysl-123": 0.25
                 }),
+                backbone_bend: None,
             },
         )
         .expect("unknown slug tolerated");
@@ -5028,6 +5423,7 @@ mod tests {
                 max_len: 6,
                 seconds_per_aa: 15,
                 weights: serde_json::json!({" ala ": 0.5, "ala": 1.0, "gly": 1.0}),
+                backbone_bend: None,
             },
         )
         .expect("trimmed keys");
@@ -5089,6 +5485,7 @@ mod tests {
                 max_len: 6,
                 seconds_per_aa: 15,
                 weights: serde_json::json!({"ala": 1.0, "gly": 0.5}),
+                backbone_bend: None,
             },
         )
         .expect("settings");
@@ -5577,11 +5974,14 @@ mod tests {
         CreatePeptidovkaTestPayload {
             title: "  Peptidovka test  ".into(),
             pool_slugs: serde_json::json!(["ala", "gly"]),
+            pool_weights: None,
             peptide_count: 10,
             peptide_min_length: 5,
             peptide_max_length: 5,
             question_set: "fixed".into(),
             monochrome: false,
+            seconds_per_aa: 15,
+            backbone_bend: 0.0,
             available_from: (now - chrono::Duration::hours(1)).to_rfc3339(),
             available_to: (now + chrono::Duration::hours(1)).to_rfc3339(),
             seed: Some(1234),
@@ -5623,6 +6023,41 @@ mod tests {
         bad.pool_slugs = serde_json::json!(["ala", "neexistuje"]);
         assert!(matches!(create(bad), Err(DbError::Validation(_))));
 
+        let mut bad = peptidovka_test_payload();
+        bad.pool_weights = Some(serde_json::json!(null));
+        assert!(matches!(create(bad), Err(DbError::Validation(_))));
+
+        let mut bad = peptidovka_test_payload();
+        bad.pool_weights = Some(serde_json::json!({"ser": 1.0}));
+        assert!(
+            matches!(create(bad), Err(DbError::Validation(_))),
+            "weight keys must be selected pool slugs"
+        );
+
+        let mut bad = peptidovka_test_payload();
+        bad.pool_weights = Some(serde_json::json!({"ala": 1.0, "gly": "1"}));
+        assert!(matches!(create(bad), Err(DbError::Validation(_))));
+
+        let mut bad = peptidovka_test_payload();
+        bad.pool_weights = Some(serde_json::json!({"ala": 1.2, "gly": 1.0}));
+        assert!(matches!(create(bad), Err(DbError::Validation(_))));
+
+        let mut bad = peptidovka_test_payload();
+        bad.pool_weights = Some(serde_json::json!({"ala": 1.0, "gly": 0.0}));
+        assert!(
+            matches!(create(bad), Err(DbError::Validation(_))),
+            "one positive slug cannot make a test pool"
+        );
+
+        for seconds in [-1_i64, 1, 2, 121] {
+            let mut bad = peptidovka_test_payload();
+            bad.seconds_per_aa = seconds;
+            assert!(
+                matches!(create(bad), Err(DbError::Validation(_))),
+                "seconds_per_aa {seconds} must be rejected"
+            );
+        }
+
         for count in [0_i64, PEPTIDOVKA_TEST_MAX_COUNT + 1] {
             let mut bad = peptidovka_test_payload();
             bad.peptide_count = count;
@@ -5645,6 +6080,15 @@ mod tests {
         let mut bad = peptidovka_test_payload();
         bad.question_set = "shuffled".into();
         assert!(matches!(create(bad), Err(DbError::Validation(_))));
+
+        for bend in [-0.01_f64, 1.01, f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            let mut bad = peptidovka_test_payload();
+            bad.backbone_bend = bend;
+            assert!(
+                matches!(create(bad), Err(DbError::Validation(_))),
+                "backbone_bend {bend} must be rejected"
+            );
+        }
 
         let mut bad = peptidovka_test_payload();
         bad.available_to = bad.available_from.clone();
@@ -5676,6 +6120,11 @@ mod tests {
             do_create_peptidovka_test(&conn, &teacher, peptidovka_test_payload()).expect("create");
         assert_eq!(view.title, "Peptidovka test");
         assert_eq!(view.pool_slugs, vec!["ala".to_string(), "gly".to_string()]);
+        assert_eq!(
+            view.pool_weights,
+            BTreeMap::from([("ala".to_string(), 1.0), ("gly".to_string(), 1.0)]),
+            "an omitted map is the legacy uniform pool"
+        );
         assert_eq!(view.peptide_count, 10);
         assert_eq!(view.peptide_min_length, 5);
         assert_eq!(view.peptide_max_length, 5);
@@ -5696,6 +6145,398 @@ mod tests {
         assert_eq!(teacher_view.tests[0].test.id, view.id);
         assert!(teacher_view.tests[0].attempts.is_empty());
         assert!(chrono::DateTime::parse_from_rfc3339(&teacher_view.server_now).is_ok());
+    }
+
+    #[test]
+    fn peptidovka_test_seconds_per_aa_defaults_to_15_when_omitted() {
+        let conn = setup_conn();
+        let teacher = teacher_id(&conn);
+        let student = insert_student(&conn, "student");
+        let now = Utc::now();
+        let raw = serde_json::json!({
+            "title": "Timed test",
+            "poolSlugs": ["ala", "gly"],
+            "peptideCount": 5,
+            "peptideMinLength": 2,
+            "peptideMaxLength": 5,
+            "questionSet": "fixed",
+            "monochrome": false,
+            "availableFrom": (now - chrono::Duration::hours(1)).to_rfc3339(),
+            "availableTo": (now + chrono::Duration::hours(1)).to_rfc3339(),
+            "assignedCodes": [],
+        });
+        let payload: CreatePeptidovkaTestPayload =
+            serde_json::from_value(raw).expect("missing secondsPerAa defaults");
+        assert_eq!(payload.seconds_per_aa, 15);
+
+        let created = do_create_peptidovka_test(&conn, &teacher, payload).expect("create");
+        assert_eq!(created.seconds_per_aa, 15);
+        let json = serde_json::to_value(&created).expect("serialize view");
+        assert_eq!(json["secondsPerAa"], 15, "camelCase contract");
+
+        let stored: i64 = conn
+            .query_row(
+                "SELECT seconds_per_aa FROM peptidovka_tests WHERE id = ?1",
+                rusqlite::params![Uuid::parse_str(&created.id).expect("uuid")],
+                |row| row.get(0),
+            )
+            .expect("stored timer");
+        assert_eq!(stored, 15);
+
+        let teacher_view = do_list_peptidovka_tests(&conn, &teacher).expect("teacher list");
+        assert_eq!(teacher_view.tests[0].test.seconds_per_aa, 15);
+        let student_view =
+            do_list_available_peptidovka_tests(&conn, &student).expect("student list");
+        assert_eq!(student_view.len(), 1);
+        assert_eq!(student_view[0].test.seconds_per_aa, 15);
+    }
+
+    #[test]
+    fn peptidovka_test_seconds_per_aa_boundaries_and_zero_are_accepted() {
+        let conn = setup_conn();
+        let teacher = teacher_id(&conn);
+        let student = insert_student(&conn, "student");
+        for seconds in [0_i64, 3, 120] {
+            let mut payload = peptidovka_test_payload();
+            payload.seconds_per_aa = seconds;
+            let created = do_create_peptidovka_test(&conn, &teacher, payload).expect("create");
+            assert_eq!(created.seconds_per_aa, seconds);
+        }
+
+        // 0 means no personal time limit, not a zero-length timer.
+        let mut payload = peptidovka_test_payload();
+        payload.seconds_per_aa = 0;
+        let created = do_create_peptidovka_test(&conn, &teacher, payload).expect("untimed");
+        assert_eq!(created.seconds_per_aa, 0);
+        let test_id = Uuid::parse_str(&created.id).expect("uuid");
+        let started = do_start_peptidovka_test_attempt(&conn, &student, &test_id).expect("start");
+        assert_eq!(started.deadline_at, None);
+        let started_json = serde_json::to_value(&started).expect("serialize start");
+        assert!(
+            started_json["deadlineAt"].is_null(),
+            "untimed tests expose an explicit null deadline"
+        );
+        let available = do_list_available_peptidovka_tests(&conn, &student).expect("student list");
+        let attempt = available
+            .iter()
+            .find(|view| view.test.id == created.id)
+            .and_then(|view| view.attempt.as_ref())
+            .expect("untimed attempt");
+        assert_eq!(attempt.deadline_at, None);
+    }
+
+    #[test]
+    fn legacy_peptidovka_test_rows_are_unlimited() {
+        let conn = setup_conn();
+        let teacher = teacher_id(&conn);
+        let test_id = Uuid::new_v4();
+        conn.execute(
+            "INSERT INTO peptidovka_tests
+                 (id, title, created_by, created_at, updated_at, pool_slugs,
+                  peptide_count, peptide_min_length, peptide_max_length,
+                  question_set, monochrome, available_from, available_to, seed)
+             VALUES (?1, 'Legacy', ?2, '2026-01-01T00:00:00Z',
+                     '2026-01-01T00:00:00Z', '[\"ala\",\"gly\"]', 5, 3, 5,
+                     'fixed', 0, '2026-01-01T00:00:00Z',
+                     '2026-01-02T00:00:00Z', 1)",
+            rusqlite::params![test_id, teacher],
+        )
+        .expect("legacy row without seconds_per_aa");
+
+        let record = PeptidovkaTestRepo::find(&conn, &test_id)
+            .expect("find")
+            .expect("legacy test");
+        assert_eq!(record.seconds_per_aa, 0, "v73 default preserves old rows");
+        let view = peptidovka_test_view(&record).expect("legacy view");
+        assert_eq!(view.seconds_per_aa, 0);
+    }
+
+    #[test]
+    fn peptidovka_test_pool_weights_missing_keys_default_to_one() {
+        let conn = setup_conn();
+        let teacher = teacher_id(&conn);
+        let mut payload = peptidovka_test_payload();
+        payload.pool_slugs = serde_json::json!(["ala", "gly", "ser"]);
+        payload.pool_weights = Some(serde_json::json!({"ala": 0.25}));
+
+        let created = do_create_peptidovka_test(&conn, &teacher, payload).expect("create");
+        assert_eq!(
+            created.pool_slugs,
+            vec!["ala".to_string(), "gly".to_string(), "ser".to_string()]
+        );
+        assert_eq!(
+            created.pool_weights,
+            BTreeMap::from([
+                ("ala".to_string(), 0.25),
+                ("gly".to_string(), 1.0),
+                ("ser".to_string(), 1.0),
+            ]),
+            "missing map keys must stay at the legacy weight 1"
+        );
+
+        let stored: String = conn
+            .query_row(
+                "SELECT pool_weights FROM peptidovka_tests WHERE id = ?1",
+                rusqlite::params![Uuid::parse_str(&created.id).expect("uuid")],
+                |row| row.get(0),
+            )
+            .expect("stored pool weights");
+        let stored: BTreeMap<String, f64> =
+            serde_json::from_str(&stored).expect("stored pool weights json");
+        assert_eq!(stored, created.pool_weights);
+    }
+
+    #[test]
+    fn peptidovka_test_zero_weight_slugs_are_filtered_from_pool_and_views() {
+        let conn = setup_conn();
+        let teacher = teacher_id(&conn);
+        let student = insert_student(&conn, "student");
+        let mut payload = peptidovka_test_payload();
+        payload.pool_slugs = serde_json::json!(["ala", "gly", "ser"]);
+        payload.pool_weights = Some(serde_json::json!({"ala": 0.5, "gly": 0.0}));
+
+        let created = do_create_peptidovka_test(&conn, &teacher, payload).expect("create");
+        assert_eq!(
+            created.pool_slugs,
+            vec!["ala".to_string(), "ser".to_string()],
+            "zero-weight slugs leave the active pool"
+        );
+        assert_eq!(
+            created.pool_weights,
+            BTreeMap::from([("ala".to_string(), 0.5), ("ser".to_string(), 1.0)]),
+            "only active keys are stored and returned"
+        );
+        let json = serde_json::to_value(&created).expect("serialize view");
+        assert_eq!(json["poolWeights"]["ala"], 0.5);
+        assert!(json["poolWeights"].get("gly").is_none());
+
+        let test_id = Uuid::parse_str(&created.id).expect("uuid");
+        let stored: (String, String) = conn
+            .query_row(
+                "SELECT pool_slugs, pool_weights FROM peptidovka_tests WHERE id = ?1",
+                rusqlite::params![test_id],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .expect("stored active pool");
+        assert_eq!(
+            serde_json::from_str::<Vec<String>>(&stored.0).expect("stored slugs"),
+            vec!["ala".to_string(), "ser".to_string()]
+        );
+        assert_eq!(
+            serde_json::from_str::<BTreeMap<String, f64>>(&stored.1).expect("stored weights"),
+            created.pool_weights
+        );
+
+        let teacher_view = do_list_peptidovka_tests(&conn, &teacher).expect("teacher list");
+        assert_eq!(
+            teacher_view.tests[0].test.pool_weights,
+            created.pool_weights
+        );
+        assert_eq!(teacher_view.tests[0].test.pool_slugs, created.pool_slugs);
+
+        let student_view =
+            do_list_available_peptidovka_tests(&conn, &student).expect("student list");
+        assert_eq!(student_view.len(), 1);
+        assert_eq!(student_view[0].test.pool_weights, created.pool_weights);
+        assert_eq!(student_view[0].test.pool_slugs, created.pool_slugs);
+    }
+
+    #[test]
+    fn peptidovka_test_backbone_bend_defaults_to_zero_when_omitted() {
+        let now = Utc::now();
+        let raw = serde_json::json!({
+            "title": "Peptidovka",
+            "poolSlugs": ["ala", "gly"],
+            "peptideCount": 3,
+            "peptideMinLength": 2,
+            "peptideMaxLength": 4,
+            "questionSet": "fixed",
+            "monochrome": false,
+            "availableFrom": (now - chrono::Duration::hours(1)).to_rfc3339(),
+            "availableTo": (now + chrono::Duration::hours(1)).to_rfc3339(),
+            "assignedCodes": [],
+        });
+        let payload: CreatePeptidovkaTestPayload =
+            serde_json::from_value(raw).expect("missing backboneBend defaults");
+        assert_eq!(payload.backbone_bend, 0.0);
+    }
+
+    #[test]
+    fn peptidovka_test_backbone_bend_roundtrips_through_teacher_and_student_views() {
+        let conn = setup_conn();
+        let teacher = teacher_id(&conn);
+        let student = insert_student(&conn, "student");
+        let mut payload = peptidovka_test_payload();
+        payload.backbone_bend = 0.35;
+        let created = do_create_peptidovka_test(&conn, &teacher, payload).expect("create");
+        assert_eq!(created.backbone_bend, 0.35);
+        let json = serde_json::to_value(&created).expect("serialize view");
+        assert_eq!(json["backboneBend"], 0.35, "camelCase contract");
+
+        let stored: f64 = conn
+            .query_row(
+                "SELECT backbone_bend FROM peptidovka_tests WHERE id = ?1",
+                rusqlite::params![Uuid::parse_str(&created.id).expect("uuid")],
+                |row| row.get(0),
+            )
+            .expect("stored bend");
+        assert_eq!(stored, 0.35);
+
+        let teacher_view = do_list_peptidovka_tests(&conn, &teacher).expect("teacher list");
+        assert_eq!(teacher_view.tests[0].test.backbone_bend, 0.35);
+        let student_view =
+            do_list_available_peptidovka_tests(&conn, &student).expect("student list");
+        assert_eq!(student_view.len(), 1);
+        assert_eq!(
+            student_view[0].test.backbone_bend, 0.35,
+            "students receive the layout metadata too"
+        );
+
+        // The bounds are inclusive.
+        for bend in [0.0, 1.0] {
+            let mut payload = peptidovka_test_payload();
+            payload.backbone_bend = bend;
+            let view = do_create_peptidovka_test(&conn, &teacher, payload).expect("boundary");
+            assert_eq!(view.backbone_bend, bend);
+        }
+    }
+
+    #[test]
+    fn mulberry32_matches_ts_reference_outputs() {
+        // Generated by src/lib/molecules/quiz/random.ts for seed 1234.
+        let expected = [
+            314_799_534_u32,
+            3_021_131_492,
+            3_877_737_075,
+            4_168_477_787,
+            175_938_938,
+            505_788_695,
+            694_861_204,
+            3_447_815_142,
+            1_713_389_954,
+            547_570_102,
+        ];
+        let mut state = 1234_u32;
+        for expected in expected {
+            assert_eq!(mulberry32_next(&mut state), expected);
+        }
+    }
+
+    #[test]
+    fn peptidovka_generated_lengths_match_ts_fixtures() {
+        // (seed, count, min, max, lengths, sum) captured from
+        // generatePeptidovkaTestRun in src/lib/peptides/test.ts.
+        let fixtures: [(i64, i64, i64, i64, Vec<i64>, i64); 8] = [
+            (1234, 5, 2, 5, vec![2, 5, 2, 2, 3], 14),
+            (0, 4, 3, 3, vec![3, 3, 3, 3], 12),
+            (4_294_967_295, 6, 2, 20, vec![19, 15, 18, 14, 4, 18], 88),
+            (-1, 5, 2, 6, vec![6, 5, 6, 5, 2], 24),
+            (305_419_896, 7, 2, 9, vec![2, 9, 9, 4, 3, 4, 6], 37),
+            (321, 5, 3, 6, vec![4, 4, 6, 5, 4], 23),
+            (4_294_967_295, 5, 3, 6, vec![6, 5, 6, 5, 3], 25),
+            (1_737_000_000_000, 5, 3, 6, vec![4, 3, 3, 3, 5], 18),
+        ];
+        for (seed, count, min, max, expected_lengths, expected_sum) in fixtures {
+            let lengths =
+                peptidovka_generated_lengths(seed, count, min, max).expect("valid config");
+            assert_eq!(lengths, expected_lengths, "seed {seed} lengths");
+            assert_eq!(
+                peptidovka_generated_length_sum(seed, count, min, max),
+                Some(expected_sum),
+                "seed {seed} sum"
+            );
+        }
+    }
+
+    #[test]
+    fn peptidovka_generated_lengths_reject_malformed_stored_configs() {
+        for (count, min, max) in [
+            (0, 2, 5),
+            (PEPTIDOVKA_TEST_MAX_COUNT + 1, 2, 5),
+            (5, PEPTIDOVKA_TEST_MIN_LENGTH - 1, 5),
+            (5, 2, PEPTIDOVKA_TEST_MAX_LENGTH + 1),
+            (5, 6, 5),
+        ] {
+            assert!(
+                peptidovka_generated_lengths(1234, count, min, max).is_none(),
+                "count {count}, lengths {min}..={max} must be rejected"
+            );
+        }
+        assert!(
+            peptidovka_generated_lengths(
+                1234,
+                PEPTIDOVKA_TEST_MAX_COUNT,
+                PEPTIDOVKA_TEST_MIN_LENGTH,
+                PEPTIDOVKA_TEST_MAX_LENGTH,
+            )
+            .is_some(),
+            "the configured maxima stay valid"
+        );
+    }
+
+    #[test]
+    fn peptidovka_seed_matches_js_to_uint32_after_ieee754_parse() {
+        let js_state = |seed: i64| (seed as f64).rem_euclid(4_294_967_296.0) as u32;
+        assert_eq!(js_state(i64::MAX), 0, "JS rounds i64::MAX to 2^63 first");
+        assert_eq!(js_state(-1), u32::MAX);
+        assert_eq!(js_state(4_294_967_295), u32::MAX);
+        assert_eq!(js_state(4_294_967_296), 0);
+
+        // mulberry32 outputs for state 0, from random.ts.
+        let expected = [
+            1_144_304_738_u32,
+            1_416_247,
+            958_946_056,
+            627_933_444,
+            2_007_157_716,
+            2_340_967_985,
+        ];
+        let mut state = js_state(i64::MAX);
+        for expected in expected {
+            assert_eq!(mulberry32_next(&mut state), expected);
+        }
+        assert_eq!(
+            peptidovka_generated_lengths(i64::MAX, 5, 3, 6),
+            peptidovka_generated_lengths(0, 5, 3, 6),
+            "i64::MAX must use the same JS state and length budget as seed 0"
+        );
+    }
+
+    #[test]
+    fn peptidovka_deadline_uses_started_at_and_generated_length_sum() {
+        let conn = setup_conn();
+        let teacher = teacher_id(&conn);
+        let student = insert_student(&conn, "student");
+        let mut payload = peptidovka_test_payload();
+        payload.seconds_per_aa = 15;
+        payload.peptide_count = 5;
+        payload.peptide_min_length = 2;
+        payload.peptide_max_length = 5;
+        payload.seed = Some(1234);
+        let test = do_create_peptidovka_test(&conn, &teacher, payload).expect("create");
+        let test_id = Uuid::parse_str(&test.id).expect("uuid");
+
+        let started = do_start_peptidovka_test_attempt(&conn, &student, &test_id).expect("start");
+        // Fixture: seed 1234, 5 peptides of length 2..=5 gives lengths
+        // [2,5,2,2,3], sum 14, so the personal cutoff is 15 * 14 seconds.
+        let expected = (stored_instant(&started.started_at).expect("started_at")
+            + chrono::Duration::seconds(15 * 14))
+        .to_rfc3339();
+        assert_eq!(started.deadline_at.as_deref(), Some(expected.as_str()));
+        let started_json = serde_json::to_value(&started).expect("serialize start");
+        assert_eq!(started_json["deadlineAt"], expected, "camelCase contract");
+
+        let resumed = do_start_peptidovka_test_attempt(&conn, &student, &test_id).expect("resume");
+        assert_eq!(resumed.status, "exists");
+        assert_eq!(resumed.deadline_at.as_deref(), Some(expected.as_str()));
+
+        let available = do_list_available_peptidovka_tests(&conn, &student).expect("student list");
+        let attempt = available
+            .iter()
+            .find(|view| view.test.id == test.id)
+            .and_then(|view| view.attempt.as_ref())
+            .expect("attempt view");
+        assert_eq!(attempt.deadline_at.as_deref(), Some(expected.as_str()));
     }
 
     #[test]
@@ -5888,6 +6729,81 @@ mod tests {
             Err(DbError::Validation(message)) => assert!(message.contains("deadline passed")),
             other => panic!("expected deadline rejection, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn submit_peptidovka_enforces_personal_deadline_with_shared_grace() {
+        let conn = setup_conn();
+        let teacher = teacher_id(&conn);
+        let student = insert_student(&conn, "student");
+        let mut payload = peptidovka_test_payload();
+        payload.seconds_per_aa = 15;
+        payload.peptide_count = 5;
+        payload.peptide_min_length = 2;
+        payload.peptide_max_length = 5;
+        payload.seed = Some(1234);
+        let test = do_create_peptidovka_test(&conn, &teacher, payload).expect("create");
+        let test_id = Uuid::parse_str(&test.id).expect("uuid");
+        let started = do_start_peptidovka_test_attempt(&conn, &student, &test_id).expect("start");
+        let attempt_id = Uuid::parse_str(&started.attempt_id).expect("uuid");
+        let personal_seconds = 15 * 14;
+
+        // Availability is still open, but the personal cutoff plus grace is
+        // long past: the earlier personal cutoff wins.
+        conn.execute(
+            "UPDATE peptidovka_test_attempts SET started_at = ?1 WHERE id = ?2",
+            rusqlite::params![
+                (Utc::now()
+                    - chrono::Duration::seconds(personal_seconds + SUBMIT_GRACE_SECONDS + 5))
+                .to_rfc3339(),
+                attempt_id
+            ],
+        )
+        .expect("age attempt past personal deadline");
+        match do_submit_peptidovka_test_attempt(&conn, &student, &attempt_id, 5, 5, None) {
+            Err(DbError::Validation(message)) => assert!(message.contains("deadline passed")),
+            other => panic!("expected personal deadline rejection, got {other:?}"),
+        }
+
+        // Inside the shared grace after the personal cutoff it is still
+        // accepted, exactly like a submission just after availability close.
+        conn.execute(
+            "UPDATE peptidovka_test_attempts SET started_at = ?1 WHERE id = ?2",
+            rusqlite::params![
+                (Utc::now() - chrono::Duration::seconds(personal_seconds + 30)).to_rfc3339(),
+                attempt_id
+            ],
+        )
+        .expect("move attempt inside grace");
+        do_submit_peptidovka_test_attempt(&conn, &student, &attempt_id, 5, 5, None)
+            .expect("submit inside grace");
+    }
+
+    #[test]
+    fn submit_peptidovka_untimed_ignores_personal_deadline() {
+        let conn = setup_conn();
+        let teacher = teacher_id(&conn);
+        let student = insert_student(&conn, "student");
+        let mut payload = peptidovka_test_payload();
+        payload.seconds_per_aa = 0;
+        let test = do_create_peptidovka_test(&conn, &teacher, payload).expect("untimed");
+        let test_id = Uuid::parse_str(&test.id).expect("uuid");
+        let started = do_start_peptidovka_test_attempt(&conn, &student, &test_id).expect("start");
+        let attempt_id = Uuid::parse_str(&started.attempt_id).expect("uuid");
+        assert_eq!(started.deadline_at, None);
+
+        // An untimed attempt has no personal cutoff, so even a very old start
+        // is accepted while the availability window remains open.
+        conn.execute(
+            "UPDATE peptidovka_test_attempts SET started_at = ?1 WHERE id = ?2",
+            rusqlite::params![
+                (Utc::now() - chrono::Duration::days(30)).to_rfc3339(),
+                attempt_id
+            ],
+        )
+        .expect("age untimed attempt");
+        do_submit_peptidovka_test_attempt(&conn, &student, &attempt_id, 10, 8, None)
+            .expect("untimed submit");
     }
 
     #[test]

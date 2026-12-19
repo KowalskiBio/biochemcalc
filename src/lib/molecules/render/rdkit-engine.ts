@@ -355,7 +355,7 @@ function coordinateBounds(atoms: MolAtomSnapshot[]): { width: number; height: nu
   return { width: maxX - minX, height: maxY - minY }
 }
 
-function medianBondLength(snapshot: Pick<MolGraphSnapshot, "atoms" | "bonds">): number {
+export function medianBondLength(snapshot: Pick<MolGraphSnapshot, "atoms" | "bonds">): number {
   const lengths: number[] = []
   for (const bond of snapshot.bonds) {
     const begin = snapshot.atoms[bond.beginIdx]?.pos

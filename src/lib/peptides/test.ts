@@ -18,6 +18,7 @@ import { fnv1a } from "@/lib/fnv1a"
 import { TRAIT } from "@/lib/molecules"
 import { createSeededRandom } from "@/lib/molecules/quiz/random"
 import { expectedChainLetters, isChainCorrect } from "@/lib/peptides/answer"
+import type { PeptideBackboneLayout } from "@/lib/peptides/backbone"
 import { generatePeptide } from "@/lib/peptides/generate"
 import { type PeptideParts, peptideParts } from "@/lib/peptides/synthesize"
 
@@ -35,11 +36,13 @@ export interface PeptidovkaTest {
   id: string
   title: string
   poolSlugs: string[]
+  poolWeights?: Record<string, number>
   peptideCount: number
   peptideMinLength: number
   peptideMaxLength: number
   questionSet: "fixed" | "random"
   monochrome: boolean
+  backboneBend?: number
   availableFrom: string
   availableTo: string
   seed: number
@@ -55,26 +58,34 @@ export interface BiomoleculeLike {
   traits: Record<string, string>
 }
 
+/** Stable renderer input for one peptide's teacher-selected backbone layout. */
+export type PeptideBackbone = PeptideBackboneLayout
+
 /** One attempt's generated material: answers and their render parts, parallel. */
 export interface PeptidovkaTestRun {
   /** One-letter answers N→C, uppercased – the grader's expected strings. */
   chains: string[]
   /** `peptideParts` output per chain, in the same order as `chains`. */
   structures: PeptideParts[]
+  /** Layout metadata per chain; reuses the peptide seed without another RNG draw. */
+  peptideBackbones: PeptideBackbone[]
+}
+
+/** Keep zero on the legacy renderer path; otherwise preserve the object's identity. */
+export function peptideBackboneForRender(
+  backbone: PeptideBackbone | undefined,
+): PeptideBackbone | undefined {
+  return backbone === undefined || backbone.amount === 0 ? undefined : backbone
 }
 
 /**
- * The generator's weighted pool: every test slug at weight 1 (uniform draw),
- * matching the pinned "each slug weight 1" contract. Duplicate slugs collapse.
+ * The test's weight snapshot. Missing weights retain the legacy uniform draw.
+ * Only the stored pool slugs are considered; duplicate slugs collapse.
  */
 export function peptidovkaTestPoolWeights(
-  test: Pick<PeptidovkaTest, "poolSlugs">,
+  test: Pick<PeptidovkaTest, "poolSlugs" | "poolWeights">,
 ): Record<string, number> {
-  const weights: Record<string, number> = {}
-  for (const slug of test.poolSlugs) {
-    weights[slug] = 1
-  }
-  return weights
+  return Object.fromEntries(test.poolSlugs.map((slug) => [slug, test.poolWeights?.[slug] ?? 1]))
 }
 
 /**
@@ -112,8 +123,9 @@ function resolvePoolLetters(
  * seeded with `attemptSeed`; per peptide, in a fixed order, it draws:
  *   1. the peptide's length: `min + floor(rng() * (max - min + 1))`, and
  *   2. the peptide's own 32-bit seed: `floor(rng() * 2^32)`.
- * That per-peptide seed then drives `generatePeptide`. Deriving every peptide
- * from successive *outputs* of one chain (rather than from `attemptSeed + i`)
+ * That per-peptide seed then drives `generatePeptide` and is reused verbatim
+ * for backbone layout, so bends add no RNG draws. Deriving every peptide from
+ * successive *outputs* of one chain (rather than from `attemptSeed + i`)
  * decorrelates the peptides: consecutive mulberry32 seeds shared a correlated
  * first draw and could produce the same peptide five times over.
  *
@@ -130,7 +142,12 @@ function resolvePoolLetters(
 export function generatePeptidovkaTestRun(
   test: Pick<
     PeptidovkaTest,
-    "poolSlugs" | "peptideCount" | "peptideMinLength" | "peptideMaxLength"
+    | "poolSlugs"
+    | "poolWeights"
+    | "peptideCount"
+    | "peptideMinLength"
+    | "peptideMaxLength"
+    | "backboneBend"
   >,
   attemptSeed: number,
   molecules: readonly BiomoleculeLike[],
@@ -147,20 +164,26 @@ export function generatePeptidovkaTestRun(
   ) {
     return null
   }
-  if (test.poolSlugs.length === 0) {
+  const poolWeights = peptidovkaTestPoolWeights(test)
+  const entries = Object.entries(poolWeights)
+  if (entries.some(([, weight]) => !Number.isFinite(weight) || weight < 0 || weight > 1)) {
     return null
   }
-
-  const letters = resolvePoolLetters(test.poolSlugs, molecules)
+  const activeSlugs = entries.filter(([, weight]) => weight > 0).map(([slug]) => slug)
+  if (activeSlugs.length === 0) {
+    return null
+  }
+  const letters = resolvePoolLetters(activeSlugs, molecules)
   if (letters === null) {
     return null
   }
 
-  const poolWeights = peptidovkaTestPoolWeights(test)
   const rng = createSeededRandom(attemptSeed)
   const lengthSpan = test.peptideMaxLength - test.peptideMinLength + 1
+  const backboneBend = test.backboneBend ?? 0
   const chains: string[] = []
   const structures: PeptideParts[] = []
+  const peptideBackbones: PeptideBackbone[] = []
 
   for (let index = 0; index < test.peptideCount; index++) {
     // Fixed per-peptide draw order: length first, then the peptide seed.
@@ -183,9 +206,10 @@ export function generatePeptidovkaTestRun(
 
     chains.push(expectedChainLetters(oneLetters))
     structures.push(parts)
+    peptideBackbones.push({ amount: backboneBend, seed: peptideSeed, nIndex: parts.nIndex })
   }
 
-  return { chains, structures }
+  return { chains, structures, peptideBackbones }
 }
 
 /**

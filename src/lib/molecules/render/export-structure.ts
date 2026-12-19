@@ -9,6 +9,7 @@
 
 import { ensureRdkit } from "@/lib/molecules/render/rdkit-engine"
 import { renderStructure } from "@/lib/molecules/render/render-structure"
+import type { PeptideBackboneLayout } from "@/lib/peptides/backbone"
 import { downloadBlob, sanitizeFilename } from "@/lib/utils"
 
 const SVG_NAMESPACE = "http://www.w3.org/2000/svg"
@@ -20,6 +21,12 @@ export interface StructureExportSource {
   monochrome?: boolean
   /** Defaults to light, which is the safest choice for printed material. */
   theme?: "light" | "dark"
+  /**
+   * Peptide backbone bending, shared with the on-screen pipeline so an
+   * exported SVG/PNG matches the question exactly. See
+   * `RenderStructureOptions.peptideBackbone`.
+   */
+  peptideBackbone?: PeptideBackboneLayout
 }
 
 export interface StructureExportOptions extends StructureExportSource {
@@ -177,6 +184,7 @@ export async function renderStructureForExport(
     orientationDeg: source.orientationDeg ?? 0,
     monochrome: source.monochrome ?? false,
     theme: source.theme ?? "light",
+    peptideBackbone: source.peptideBackbone,
   })
   if (rendered === null) {
     throw new Error("Structure could not be rendered for export")

@@ -3,7 +3,7 @@ use uuid::Uuid;
 
 /// Schema version — bumped for every migration to keep them idempotent.
 #[allow(dead_code)]
-const CURRENT_USER_VERSION: u32 = 70;
+const CURRENT_USER_VERSION: u32 = 73;
 
 /// Run all migrations. Idempotent — safe to call on every startup.
 pub fn run_migrations(conn: &Connection) -> Result<(), rusqlite::Error> {
@@ -357,6 +357,21 @@ pub fn run_migrations(conn: &Connection) -> Result<(), rusqlite::Error> {
     if user_version < 70 {
         apply_migration_v70(conn)?;
         conn.pragma_update(None, "user_version", "70")?;
+    }
+
+    if user_version < 71 {
+        apply_migration_v71(conn)?;
+        conn.pragma_update(None, "user_version", "71")?;
+    }
+
+    if user_version < 72 {
+        apply_migration_v72(conn)?;
+        conn.pragma_update(None, "user_version", "72")?;
+    }
+
+    if user_version < 73 {
+        apply_migration_v73(conn)?;
+        conn.pragma_update(None, "user_version", "73")?;
     }
 
     Ok(())
@@ -2786,6 +2801,78 @@ fn apply_migration_v70(conn: &Connection) -> Result<(), rusqlite::Error> {
             "ALTER TABLE biomolecule_quiz_results
                  ADD COLUMN scope_kind TEXT
                  CHECK (scope_kind IS NULL OR scope_kind IN ('category','topic','all'));",
+        )?;
+    }
+    Ok(())
+}
+
+/// Teacher-selected Peptidovka layout metadata: how strongly a test's peptide
+/// backbone may bend (0 = straight, 1 = full bend). It only affects rendering;
+/// grading is unchanged.
+///
+/// Purely additive and idempotent: existing tests keep 0, exactly today's
+/// layout, and replaying never rewrites a teacher's chosen value. The CHECK
+/// keeps direct SQL writes inside the same inclusive 0..1 contract the command
+/// layer validates (SQLite has no portable NaN, and NaN binds as NULL, which
+/// the NOT NULL rejects).
+fn apply_migration_v71(conn: &Connection) -> Result<(), rusqlite::Error> {
+    if table_exists(conn, "peptidovka_tests")?
+        && !table_has_column(conn, "peptidovka_tests", "backbone_bend")?
+    {
+        conn.execute_batch(
+            "ALTER TABLE peptidovka_tests
+                 ADD COLUMN backbone_bend REAL NOT NULL DEFAULT 0
+                 CHECK (backbone_bend >= 0.0 AND backbone_bend <= 1.0);",
+        )?;
+    }
+    Ok(())
+}
+
+/// Per-mode Peptidovka backbone layout and per-test weighted amino-acid pools.
+///
+/// Both additions are additive, replay-safe, and default to the behaviour a
+/// pre-v72 database already has: normal games keep the straight layout
+/// (`backbone_bend = 0`) and assigned tests keep their uniform pool
+/// (`pool_weights = '{}'`, interpreted as weight 1 per pool slug by the
+/// command layer). Neither existing v71 nor its columns are rewritten.
+fn apply_migration_v72(conn: &Connection) -> Result<(), rusqlite::Error> {
+    if table_exists(conn, "peptidovka_settings")?
+        && !table_has_column(conn, "peptidovka_settings", "backbone_bend")?
+    {
+        conn.execute_batch(
+            "ALTER TABLE peptidovka_settings
+                 ADD COLUMN backbone_bend REAL NOT NULL DEFAULT 0
+                 CHECK (backbone_bend >= 0.0 AND backbone_bend <= 1.0);",
+        )?;
+    }
+    if table_exists(conn, "peptidovka_tests")?
+        && !table_has_column(conn, "peptidovka_tests", "pool_weights")?
+    {
+        conn.execute_batch(
+            "ALTER TABLE peptidovka_tests
+                 ADD COLUMN pool_weights TEXT NOT NULL DEFAULT '{}';",
+        )?;
+    }
+    Ok(())
+}
+
+/// Per-test answer timer for assigned Peptidovka tests. `0` means the student
+/// has no personal time limit (the availability window still applies), while
+/// 3..120 is the same seconds-per-amino-acid range as the classic modes.
+///
+/// Existing rows deliberately become 0: before v73 assigned tests had no
+/// timer at all, so this preserves their behaviour exactly. New tests are
+/// created with the command layer's default (15 s/AA) unless the teacher
+/// explicitly chooses otherwise. v71 and v72 are left untouched.
+fn apply_migration_v73(conn: &Connection) -> Result<(), rusqlite::Error> {
+    if table_exists(conn, "peptidovka_tests")?
+        && !table_has_column(conn, "peptidovka_tests", "seconds_per_aa")?
+    {
+        conn.execute_batch(
+            "ALTER TABLE peptidovka_tests
+                 ADD COLUMN seconds_per_aa INTEGER NOT NULL DEFAULT 0
+                 CHECK (seconds_per_aa = 0 OR
+                        (seconds_per_aa >= 3 AND seconds_per_aa <= 120));",
         )?;
     }
     Ok(())
@@ -5523,5 +5610,281 @@ mod tests {
             .is_err(),
             "scope kind must stay within the known namespaces"
         );
+    }
+
+    /// v71 adds the teacher's backbone-bend layout value. A pre-v71 test row
+    /// must come through at 0 (today's layout), a replay must preserve a
+    /// teacher's value, and the column must stay within 0..=1 even for direct
+    /// SQL writes.
+    #[test]
+    fn v71_adds_backbone_bend_and_migrates_legacy_rows_to_zero() {
+        let conn = Connection::open_in_memory().expect("in-memory db");
+        conn.execute_batch("PRAGMA foreign_keys = ON;")
+            .expect("fk on");
+        apply_migration_v15(&conn).expect("v15");
+        apply_migration_v64(&conn).expect("v64");
+        apply_migration_v65(&conn).expect("v65");
+        apply_migration_v66(&conn).expect("v66");
+        conn.pragma_update(None, "user_version", "70")
+            .expect("set version");
+
+        conn.execute(
+            "INSERT INTO peptidovka_tests
+                 (id, title, created_by, created_at, updated_at, peptide_count,
+                  peptide_min_length, peptide_max_length, available_from,
+                  available_to, seed)
+             VALUES (randomblob(16), 'Legacy', randomblob(16),
+                     '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z', 5, 3, 5,
+                     '2026-01-01T00:00:00Z', '2026-01-02T00:00:00Z', 1)",
+            [],
+        )
+        .expect("seed pre-v71 test");
+
+        run_migrations(&conn).expect("v71");
+        assert_eq!(user_version(&conn), CURRENT_USER_VERSION);
+
+        let (notnull, dflt): (i64, Option<String>) = conn
+            .query_row(
+                "SELECT \"notnull\", dflt_value FROM pragma_table_info('peptidovka_tests')
+                 WHERE name = 'backbone_bend'",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .expect("backbone_bend column");
+        assert_eq!(notnull, 1);
+        assert_eq!(dflt.as_deref(), Some("0"));
+
+        let legacy: f64 = conn
+            .query_row("SELECT backbone_bend FROM peptidovka_tests", [], |row| {
+                row.get(0)
+            })
+            .expect("legacy row");
+        assert_eq!(legacy, 0.0, "pre-v71 tests keep today's straight layout");
+
+        conn.execute("UPDATE peptidovka_tests SET backbone_bend = 0.5", [])
+            .expect("set bend");
+        apply_migration_v71(&conn).expect("v71 replay");
+        let kept: f64 = conn
+            .query_row("SELECT backbone_bend FROM peptidovka_tests", [], |row| {
+                row.get(0)
+            })
+            .expect("bend after replay");
+        assert_eq!(kept, 0.5, "replay must not reset a teacher's value");
+
+        assert!(
+            conn.execute("UPDATE peptidovka_tests SET backbone_bend = 1.5", [])
+                .is_err(),
+            "the column must stay within 0..=1"
+        );
+    }
+
+    /// v72 adds per-mode bend and per-test pool weights without touching the
+    /// accepted v71 shape. Existing settings/tests keep the old behaviour:
+    /// straight normal games and uniform assigned-test pools.
+    #[test]
+    fn v72_adds_mode_bend_and_test_pool_weights_additively() {
+        let conn = Connection::open_in_memory().expect("in-memory db");
+        conn.execute_batch("PRAGMA foreign_keys = ON;")
+            .expect("fk on");
+        apply_migration_v15(&conn).expect("v15");
+        apply_migration_v56(&conn).expect("v56");
+        apply_migration_v62(&conn).expect("v62");
+        apply_migration_v64(&conn).expect("v64");
+        apply_migration_v65(&conn).expect("v65");
+        apply_migration_v66(&conn).expect("v66");
+        apply_migration_v71(&conn).expect("v71");
+        conn.pragma_update(None, "user_version", "71")
+            .expect("set v71");
+
+        conn.execute(
+            "UPDATE peptidovka_settings
+             SET min_len = 4, max_len = 8, seconds_per_aa = 20, weights = ?1
+             WHERE mode = 'ucen'",
+            [r#"{"ala":1,"gly":0.5}"#],
+        )
+        .expect("teacher settings before v72");
+        conn.execute(
+            "INSERT INTO peptidovka_tests
+                 (id, title, created_by, created_at, updated_at, pool_slugs,
+                  peptide_count, peptide_min_length, peptide_max_length,
+                  question_set, monochrome, available_from, available_to, seed,
+                  backbone_bend)
+             VALUES (randomblob(16), 'Legacy weighted test', randomblob(16),
+                     '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z',
+                     '[\"ala\",\"gly\"]', 5, 3, 5, 'fixed', 0,
+                     '2026-01-01T00:00:00Z', '2026-01-02T00:00:00Z', 1, 0.2)",
+            [],
+        )
+        .expect("pre-v72 test row");
+
+        run_migrations(&conn).expect("v72");
+        assert_eq!(user_version(&conn), CURRENT_USER_VERSION);
+
+        let (min_len, max_len, seconds_per_aa, weights, bend): (i64, i64, i64, String, f64) = conn
+            .query_row(
+                "SELECT min_len, max_len, seconds_per_aa, weights, backbone_bend
+                 FROM peptidovka_settings WHERE mode = 'ucen'",
+                [],
+                |row| {
+                    Ok((
+                        row.get(0)?,
+                        row.get(1)?,
+                        row.get(2)?,
+                        row.get(3)?,
+                        row.get(4)?,
+                    ))
+                },
+            )
+            .expect("migrated settings");
+        assert_eq!((min_len, max_len, seconds_per_aa), (4, 8, 20));
+        assert_eq!(weights, r#"{"ala":1,"gly":0.5}"#);
+        assert_eq!(bend, 0.0, "existing normal games keep straight layout");
+
+        let (pool_slugs, pool_weights, test_bend): (String, String, f64) = conn
+            .query_row(
+                "SELECT pool_slugs, pool_weights, backbone_bend FROM peptidovka_tests",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            )
+            .expect("migrated test");
+        assert_eq!(pool_slugs, r#"["ala","gly"]"#);
+        assert_eq!(pool_weights, "{}", "legacy tests stay uniform");
+        assert_eq!(test_bend, 0.2, "v71 data is preserved");
+
+        let bend_default: Option<String> = conn
+            .query_row(
+                "SELECT dflt_value FROM pragma_table_info('peptidovka_settings')
+                 WHERE name = 'backbone_bend'",
+                [],
+                |row| row.get(0),
+            )
+            .expect("settings bend default");
+        assert_eq!(bend_default.as_deref(), Some("0"));
+        let weights_default: Option<String> = conn
+            .query_row(
+                "SELECT dflt_value FROM pragma_table_info('peptidovka_tests')
+                 WHERE name = 'pool_weights'",
+                [],
+                |row| row.get(0),
+            )
+            .expect("test pool_weights default");
+        assert_eq!(weights_default.as_deref(), Some("'{}'"));
+
+        for bad in [-0.01_f64, 1.01] {
+            assert!(
+                conn.execute(
+                    "UPDATE peptidovka_settings SET backbone_bend = ?1 WHERE mode = 'ucen'",
+                    [bad],
+                )
+                .is_err(),
+                "settings bend {bad} must violate the CHECK"
+            );
+        }
+        conn.execute(
+            "UPDATE peptidovka_settings SET backbone_bend = 0.75 WHERE mode = 'ucen'",
+            [],
+        )
+        .expect("valid settings bend");
+        conn.execute(
+            "UPDATE peptidovka_tests SET pool_weights = ?1",
+            [r#"{"ala":0.5,"gly":1}"#],
+        )
+        .expect("valid test pool weights");
+
+        apply_migration_v72(&conn).expect("v72 replay");
+        let kept: (f64, String) = conn
+            .query_row(
+                "SELECT
+                     (SELECT backbone_bend FROM peptidovka_settings WHERE mode = 'ucen'),
+                     (SELECT pool_weights FROM peptidovka_tests)",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .expect("values after replay");
+        assert_eq!(kept.0, 0.75, "replay must not reset a teacher's bend");
+        assert_eq!(kept.1, r#"{"ala":0.5,"gly":1}"#);
+    }
+
+    /// v73 adds the assigned-test answer timer. Existing rows must stay
+    /// unlimited (0), matching their pre-v73 behaviour, while the column
+    /// accepts the same 3..120 range as classic Peptidovka settings plus the
+    /// 0 sentinel. v71/v72 data and replay safety are preserved.
+    #[test]
+    fn v73_adds_test_seconds_per_aa_additively() {
+        let conn = Connection::open_in_memory().expect("in-memory db");
+        conn.execute_batch("PRAGMA foreign_keys = ON;")
+            .expect("fk on");
+        apply_migration_v15(&conn).expect("v15");
+        apply_migration_v56(&conn).expect("v56");
+        apply_migration_v62(&conn).expect("v62");
+        apply_migration_v64(&conn).expect("v64");
+        apply_migration_v65(&conn).expect("v65");
+        apply_migration_v66(&conn).expect("v66");
+        apply_migration_v71(&conn).expect("v71");
+        apply_migration_v72(&conn).expect("v72");
+        conn.pragma_update(None, "user_version", "72")
+            .expect("set v72");
+
+        conn.execute(
+            "INSERT INTO peptidovka_tests
+                 (id, title, created_by, created_at, updated_at, pool_slugs,
+                  peptide_count, peptide_min_length, peptide_max_length,
+                  question_set, monochrome, available_from, available_to, seed,
+                  backbone_bend, pool_weights)
+             VALUES (randomblob(16), 'Legacy untimed test', randomblob(16),
+                     '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z',
+                     '[\"ala\",\"gly\"]', 5, 3, 5, 'fixed', 0,
+                     '2026-01-01T00:00:00Z', '2026-01-02T00:00:00Z', 1,
+                     0.2, '{\"ala\":0.5,\"gly\":1}')",
+            [],
+        )
+        .expect("pre-v73 test row");
+
+        run_migrations(&conn).expect("v73");
+        assert_eq!(user_version(&conn), CURRENT_USER_VERSION);
+
+        let (seconds_per_aa, pool_weights, bend): (i64, String, f64) = conn
+            .query_row(
+                "SELECT seconds_per_aa, pool_weights, backbone_bend
+                 FROM peptidovka_tests",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            )
+            .expect("migrated test");
+        assert_eq!(seconds_per_aa, 0, "legacy tests stay unlimited");
+        assert_eq!(pool_weights, r#"{"ala":0.5,"gly":1}"#, "v72 data is kept");
+        assert_eq!(bend, 0.2, "v71 data is kept");
+
+        let seconds_default: Option<String> = conn
+            .query_row(
+                "SELECT dflt_value FROM pragma_table_info('peptidovka_tests')
+                 WHERE name = 'seconds_per_aa'",
+                [],
+                |row| row.get(0),
+            )
+            .expect("seconds default");
+        assert_eq!(seconds_default.as_deref(), Some("0"));
+
+        for bad in [-1_i64, 1, 2, 121] {
+            assert!(
+                conn.execute("UPDATE peptidovka_tests SET seconds_per_aa = ?1", [bad],)
+                    .is_err(),
+                "seconds_per_aa {bad} must violate the CHECK"
+            );
+        }
+        for good in [0_i64, 3, 15, 120] {
+            conn.execute("UPDATE peptidovka_tests SET seconds_per_aa = ?1", [good])
+                .unwrap_or_else(|error| panic!("seconds_per_aa {good} must be valid: {error}"));
+        }
+
+        conn.execute("UPDATE peptidovka_tests SET seconds_per_aa = 45", [])
+            .expect("teacher timer");
+        apply_migration_v73(&conn).expect("v73 replay");
+        let kept: i64 = conn
+            .query_row("SELECT seconds_per_aa FROM peptidovka_tests", [], |row| {
+                row.get(0)
+            })
+            .expect("timer after replay");
+        assert_eq!(kept, 45, "replay must not reset a teacher's timer");
     }
 }

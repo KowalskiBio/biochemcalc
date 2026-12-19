@@ -247,6 +247,7 @@ export function PeptidovkaPractice({ mode, onExit }: { mode: PeptidovkaMode; onE
           <StructureView
             smiles={peptide.smiles}
             orientationDeg={peptide.orientationDeg}
+            peptideBackbone={peptide.peptideBackbone}
             monochrome={master}
             size={240}
             grow
@@ -259,6 +260,7 @@ export function PeptidovkaPractice({ mode, onExit }: { mode: PeptidovkaMode; onE
           <PeptideExportMenu
             smiles={peptide.smiles}
             orientationDeg={peptide.orientationDeg}
+            peptideBackbone={peptide.peptideBackbone}
             monochrome={master}
             fileName={`peptid-${round}`}
           />
