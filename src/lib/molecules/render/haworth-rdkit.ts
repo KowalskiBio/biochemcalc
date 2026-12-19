@@ -91,6 +91,8 @@ export interface HaworthLayoutOptions {
   width?: number
   height?: number
   bondLength?: number
+  /** Rotate plain skeletal drawings only; projections stay canonical. */
+  orientationDeg?: number
   /**
    * Draw at a constant on-screen bond length instead of scaling the molecule
    * to fit `width` × `height`. Default false keeps the fixed-box preview.
@@ -106,6 +108,7 @@ interface ResolvedOptions {
   width: number
   height: number
   bondLength: number
+  orientationDeg: number
   natural: boolean
   haworth: boolean
   fischer: boolean
@@ -267,8 +270,21 @@ export function prepareStructureRender(
       return {
         recognized: false,
         svg: opts.natural
-          ? drawWithNaturalSize(mol, { bondLength: opts.bondLength, wedgeBonds: true })
-          : mol.get_svg(opts.width, opts.height),
+          ? drawWithNaturalSize(mol, {
+              bondLength: opts.bondLength,
+              wedgeBonds: true,
+              orientationDeg: opts.orientationDeg,
+            })
+          : opts.orientationDeg === 0
+            ? mol.get_svg(opts.width, opts.height)
+            : mol.get_svg_with_highlights(
+                JSON.stringify({
+                  width: opts.width,
+                  height: opts.height,
+                  wedgeBonds: true,
+                  rotate: -opts.orientationDeg,
+                }),
+              ),
         molblock: getMolBlock(mol),
       }
     }
@@ -608,6 +624,7 @@ function resolveOptions(options: HaworthLayoutOptions): ResolvedOptions {
     width: options.width ?? DEFAULT_WIDTH,
     height: options.height ?? DEFAULT_HEIGHT,
     bondLength: options.bondLength ?? DEFAULT_BOND_LENGTH,
+    orientationDeg: options.orientationDeg ?? 0,
     natural: options.natural === true,
     haworth: options.haworth !== false,
     fischer: options.fischer !== false,
