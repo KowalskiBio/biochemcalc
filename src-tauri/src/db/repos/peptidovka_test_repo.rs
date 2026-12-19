@@ -10,7 +10,7 @@ use uuid::Uuid;
 const TEST_COLUMNS: &str = "id, title, created_by, created_at, updated_at,
      pool_slugs, peptide_count, peptide_min_length, peptide_max_length, question_set,
      monochrome, available_from, available_to, seed, assigned_codes, backbone_bend,
-     pool_weights, seconds_per_aa";
+     pool_weights, seconds_per_aa, audience";
 
 const ATTEMPT_COLUMNS: &str = "id, test_id, user_id, seed, started_at,
      submitted_at, total_count, correct_count, detail_json";
@@ -43,6 +43,8 @@ pub struct PeptidovkaTestRecord {
     /// Seconds per amino acid; 0 means no personal time limit (the
     /// availability window still applies), otherwise 3..=120.
     pub seconds_per_aa: i64,
+    /// Student audience: `all`, `codes`, or teacher-only `print`.
+    pub audience: String,
 }
 
 /// The fully-validated fields of a new test (JSON pool already normalized).
@@ -68,6 +70,8 @@ pub struct NewPeptidovkaTest {
     /// Seconds per amino acid; 0 means no personal time limit, otherwise
     /// 3..=120. Already validated by the command layer.
     pub seconds_per_aa: i64,
+    /// `all`, `codes`, or `print`; already validated by the command layer.
+    pub audience: String,
 }
 
 /// One `peptidovka_test_attempts` row.
@@ -118,8 +122,8 @@ impl PeptidovkaTestRepo {
                  (id, title, created_by, created_at, updated_at, pool_slugs,
                   peptide_count, peptide_min_length, peptide_max_length, question_set,
                   monochrome, available_from, available_to, seed, assigned_codes,
-                  backbone_bend, pool_weights, seconds_per_aa)
-             VALUES (?1, ?2, ?3, ?4, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17)",
+                  backbone_bend, pool_weights, seconds_per_aa, audience)
+             VALUES (?1, ?2, ?3, ?4, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18)",
             params![
                 id,
                 test.title,
@@ -138,6 +142,7 @@ impl PeptidovkaTestRepo {
                 test.backbone_bend,
                 test.pool_weights,
                 test.seconds_per_aa,
+                test.audience,
             ],
         )?;
         Ok(id)
@@ -378,6 +383,7 @@ fn map_test(row: &Row<'_>) -> rusqlite::Result<PeptidovkaTestRecord> {
         backbone_bend: row.get(15)?,
         pool_weights: row.get(16)?,
         seconds_per_aa: row.get(17)?,
+        audience: row.get(18)?,
     })
 }
 

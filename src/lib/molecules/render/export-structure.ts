@@ -236,7 +236,7 @@ export async function rasterizeSvgToPng(
   }
 }
 
-function exportFilename(base: string, extension: "svg" | "png"): string {
+export function exportFilename(base: string, extension: "svg" | "png"): string {
   const safe = sanitizeFilename(base).replace(/\.(?:svg|png)$/i, "") || "peptid"
   return `${safe}.${extension}`
 }

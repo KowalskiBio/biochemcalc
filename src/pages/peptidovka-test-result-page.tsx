@@ -1,7 +1,6 @@
 import { ArrowLeft } from "lucide-react"
 import { Link, useLocation } from "react-router-dom"
 
-import { PeptideExportMenu } from "@/components/peptidovka/peptide-export-menu"
 import { Button } from "@/components/ui/button"
 import { StructureView } from "@/components/ui/structure-view"
 import { cs } from "@/i18n/cs"
@@ -194,15 +193,6 @@ export function PeptidovkaTestResultPage() {
                       size={200}
                       title={peptidovkaStrings.structureLabel}
                       className="max-w-full"
-                    />
-                  </div>
-                  <div className="mt-2 flex justify-center">
-                    <PeptideExportMenu
-                      smiles={row.structure.smiles}
-                      orientationDeg={nLeftDeg(row.structure.smiles, row.structure.nIndex)}
-                      monochrome={test.monochrome}
-                      peptideBackbone={row.peptideBackbone}
-                      chain={row.chain}
                     />
                   </div>
                   {/* What the student wrote next to the correct chain – the

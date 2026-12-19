@@ -2,7 +2,6 @@ import { ArrowLeft, RotateCcw, Timer, Trophy } from "lucide-react"
 import { useCallback, useEffect, useRef, useState } from "react"
 import { Link } from "react-router-dom"
 
-import { PeptideExportMenu } from "@/components/peptidovka/peptide-export-menu"
 import { Button } from "@/components/ui/button"
 import { Card, CardContent } from "@/components/ui/card"
 import { Input } from "@/components/ui/input"
@@ -410,15 +409,6 @@ export function PeptidovkaRunPage({ mode }: { mode: PeptidovkaMode }) {
             maxWidth={640}
             title={peptidovkaStrings.structureLabel}
             className="max-w-full !h-auto [&>svg]:h-auto [&>svg]:max-w-full"
-          />
-        </div>
-        <div className="flex justify-center pt-1">
-          <PeptideExportMenu
-            smiles={round.smiles}
-            orientationDeg={round.orientationDeg}
-            peptideBackbone={round.peptideBackbone}
-            monochrome={master}
-            fileName={`peptid-${roundIndex}`}
           />
         </div>
       </div>

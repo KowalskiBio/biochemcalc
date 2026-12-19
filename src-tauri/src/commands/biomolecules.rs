@@ -2041,6 +2041,18 @@ fn default_peptidovka_test_seconds_per_aa() -> i64 {
     PEPTIDOVKA_TEST_DEFAULT_SECONDS_PER_AA
 }
 
+/// Parse the optional assigned-test audience. `None` means the command should
+/// infer the historical all/codes audience from the stored code list.
+fn parse_peptidovka_test_audience(raw: Option<&str>) -> Result<Option<&'static str>, DbError> {
+    match raw.map(str::trim) {
+        None => Ok(None),
+        Some("all") => Ok(Some("all")),
+        Some("codes") => Ok(Some("codes")),
+        Some("print") => Ok(Some("print")),
+        Some(other) => Err(DbError::Validation(format!("Invalid audience: {other}"))),
+    }
+}
+
 /// Every targeted code must be an existing student invite code. Unknown codes
 /// are `NotFound` (like an unknown category slug); a teacher-role code is a
 /// `Validation` error because it can never name a student group.
@@ -2076,12 +2088,19 @@ fn normalize_assigned_codes(codes: Vec<String>) -> Vec<String> {
         .collect()
 }
 
-/// The audience gate shared by both test systems: `[]` = ALL students;
-/// otherwise the student's `users.invite_code` must be one of the codes.
+/// The audience gate shared by both test systems. A `print` test is a
+/// teacher-only artifact and never matches, even with empty codes (which would
+/// otherwise mean ALL students). Other audiences keep the historical rule:
+/// `[]` = ALL students; otherwise the student's invite code must be listed.
+/// Biomolecule tests have no persisted audience and pass `None`.
 fn test_audience_matches(
     assigned_codes_json: &str,
     student_code: Option<&str>,
+    audience: Option<&str>,
 ) -> Result<bool, DbError> {
+    if audience == Some("print") {
+        return Ok(false);
+    }
     let codes: Vec<String> = serde_json::from_str(assigned_codes_json)?;
     if codes.is_empty() {
         return Ok(true);
@@ -2378,7 +2397,7 @@ pub fn do_list_available_biomolecule_tests(
     for record in BiomoleculeTestRepo::list(conn)? {
         // Audience is an additional AND: a targeted test only reaches students
         // whose registration code is in its audience.
-        if !test_audience_matches(&record.assigned_codes, student_code.as_deref())? {
+        if !test_audience_matches(&record.assigned_codes, student_code.as_deref(), None)? {
             continue;
         }
         let attempt = BiomoleculeTestRepo::find_attempt(conn, &record.id, student_id)?;
@@ -2408,7 +2427,7 @@ pub fn do_start_biomolecule_test_attempt(
         return Err(DbError::Validation("Test is not open at this time".into()));
     }
     let student_code = student_invite_code(conn, student_id)?;
-    if !test_audience_matches(&test.assigned_codes, student_code.as_deref())? {
+    if !test_audience_matches(&test.assigned_codes, student_code.as_deref(), None)? {
         return Err(DbError::Validation(
             "Test is not available to this student".into(),
         ));
@@ -2536,6 +2555,8 @@ pub struct PeptidovkaTestView {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub seed: Option<i64>,
     pub created_at: String,
+    /// Teacher-facing audience: `all`, `codes`, or teacher-only `print`.
+    pub audience: String,
     /// Student invite codes this test targets; `[]` means ALL students.
     /// Omitted from student responses — the audience is the teacher's business
     /// (students only need to know whether the test is available to them).
@@ -2653,14 +2674,22 @@ pub struct CreatePeptidovkaTestPayload {
     /// Teacher-selected backbone bend; omitted means 0 (today's layout).
     #[serde(default)]
     pub backbone_bend: f64,
-    pub available_from: String,
-    pub available_to: String,
+    /// Required for `all`/`codes`; `print` may omit them and receive the
+    /// server-side ten-year window.
+    #[serde(default)]
+    pub available_from: Option<String>,
+    #[serde(default)]
+    pub available_to: Option<String>,
     /// Optional client-chosen reproducibility seed; omitted means server-side.
     #[serde(default)]
     pub seed: Option<i64>,
     /// Student invite codes to target; omitted/`[]` means ALL students.
     #[serde(default = "empty_json_array")]
     pub assigned_codes: serde_json::Value,
+    /// `all`, `codes`, or teacher-only `print`. Omitted derives the historical
+    /// behaviour: `codes` when `assignedCodes` is non-empty, otherwise `all`.
+    #[serde(default)]
+    pub audience: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -2883,6 +2912,7 @@ fn peptidovka_test_view(record: &PeptidovkaTestRecord) -> Result<PeptidovkaTestV
         available_to: record.available_to.clone(),
         seed: Some(record.seed),
         created_at: record.created_at.clone(),
+        audience: record.audience.clone(),
         assigned_codes: Some(serde_json::from_str(&record.assigned_codes)?),
     })
 }
@@ -2972,6 +3002,7 @@ pub fn do_create_peptidovka_test(
             "Test title must be 1-{MAX_TEST_TITLE_CHARS} characters"
         )));
     }
+    let requested_audience = parse_peptidovka_test_audience(payload.audience.as_deref())?;
 
     let (pool_slugs, pool_weights) =
         resolve_peptidovka_test_pool(conn, &payload.pool_slugs, payload.pool_weights)?;
@@ -3007,21 +3038,69 @@ pub fn do_create_peptidovka_test(
             "backboneBend must be a finite number between 0 and 1".into(),
         ));
     }
-    validate_peptidovka_seconds_per_aa(payload.seconds_per_aa)?;
+    // Print tests are always untimed; an explicitly supplied timer is ignored.
+    let seconds_per_aa = if requested_audience == Some("print") {
+        0
+    } else {
+        validate_peptidovka_seconds_per_aa(payload.seconds_per_aa)?;
+        payload.seconds_per_aa
+    };
 
-    let available_from = parse_client_instant("availableFrom", &payload.available_from)?;
-    let available_to = parse_client_instant("availableTo", &payload.available_to)?;
+    let (available_from, available_to) = if requested_audience == Some("print") {
+        // Print tests do not depend on a student-facing window, but the
+        // columns are NOT NULL. Omitted bounds become a server-owned ten-year
+        // window; explicitly supplied bounds keep the normal validation.
+        let default_from = Utc::now();
+        let default_to = default_from
+            .checked_add_months(chrono::Months::new(120))
+            .ok_or_else(|| DbError::Internal("Could not build print window".into()))?;
+        let from = match payload.available_from.as_deref() {
+            Some(raw) => parse_client_instant("availableFrom", raw)?,
+            None => default_from,
+        };
+        let to = match payload.available_to.as_deref() {
+            Some(raw) => parse_client_instant("availableTo", raw)?,
+            None => default_to,
+        };
+        (from, to)
+    } else {
+        let from = parse_client_instant(
+            "availableFrom",
+            payload.available_from.as_deref().ok_or_else(|| {
+                DbError::Validation("availableFrom is required for this audience".into())
+            })?,
+        )?;
+        let to = parse_client_instant(
+            "availableTo",
+            payload.available_to.as_deref().ok_or_else(|| {
+                DbError::Validation("availableTo is required for this audience".into())
+            })?,
+        )?;
+        (from, to)
+    };
     if available_from >= available_to {
         return Err(DbError::Validation(
             "availableFrom must be before availableTo".into(),
         ));
     }
 
-    let assigned_codes = normalize_assigned_codes(parse_json_string_array(
-        &payload.assigned_codes,
-        "assignedCodes",
-    )?);
-    validate_assigned_codes(conn, &assigned_codes)?;
+    // Print is a teacher-only artifact: codes are irrelevant and stored as the
+    // canonical empty list. For `all`/`codes`, keep the existing validation.
+    let assigned_codes = if requested_audience == Some("print") {
+        Vec::new()
+    } else {
+        let codes = normalize_assigned_codes(parse_json_string_array(
+            &payload.assigned_codes,
+            "assignedCodes",
+        )?);
+        validate_assigned_codes(conn, &codes)?;
+        codes
+    };
+    let audience = match requested_audience {
+        Some(audience) => audience,
+        None if assigned_codes.is_empty() => "all",
+        None => "codes",
+    };
 
     let seed = payload.seed.unwrap_or_else(generate_test_seed);
     let test_id = PeptidovkaTestRepo::insert(
@@ -3035,13 +3114,14 @@ pub fn do_create_peptidovka_test(
             peptide_max_length: payload.peptide_max_length,
             question_set: question_set.to_string(),
             monochrome: payload.monochrome,
-            seconds_per_aa: payload.seconds_per_aa,
+            seconds_per_aa,
             backbone_bend: payload.backbone_bend,
             available_from: available_from.to_rfc3339(),
             available_to: available_to.to_rfc3339(),
             seed,
             assigned_codes: serde_json::to_string(&assigned_codes)?,
             pool_weights: serde_json::to_string(&pool_weights)?,
+            audience: audience.to_string(),
         },
     )?;
 
@@ -3110,11 +3190,14 @@ pub fn do_list_peptidovka_tests(
     let mut tests = Vec::new();
     for record in PeptidovkaTestRepo::list(conn)? {
         let assigned: Vec<String> = serde_json::from_str(&record.assigned_codes)?;
-        let roster: Vec<PeptidovkaTestRosterEntry> =
+        let roster: Vec<PeptidovkaTestRosterEntry> = if record.audience == "print" {
+            Vec::new()
+        } else {
             PeptidovkaTestRepo::eligible_roster(conn, &assigned)?
                 .iter()
                 .map(peptidovka_roster_view)
-                .collect();
+                .collect()
+        };
         let attempts = PeptidovkaTestRepo::attempt_summaries(conn, &record.id)?
             .iter()
             .map(peptidovka_attempt_summary_view)
@@ -3147,7 +3230,11 @@ pub fn do_list_available_peptidovka_tests(
     for record in PeptidovkaTestRepo::list(conn)? {
         // Audience is an additional AND: a targeted test only reaches students
         // whose registration code is in its audience.
-        if !test_audience_matches(&record.assigned_codes, student_code.as_deref())? {
+        if !test_audience_matches(
+            &record.assigned_codes,
+            student_code.as_deref(),
+            Some(&record.audience),
+        )? {
             continue;
         }
         let attempt = PeptidovkaTestRepo::find_attempt(conn, &record.id, student_id)?;
@@ -3180,7 +3267,11 @@ pub fn do_start_peptidovka_test_attempt(
         return Err(DbError::Validation("Test is not open at this time".into()));
     }
     let student_code = student_invite_code(conn, student_id)?;
-    if !test_audience_matches(&test.assigned_codes, student_code.as_deref())? {
+    if !test_audience_matches(
+        &test.assigned_codes,
+        student_code.as_deref(),
+        Some(&test.audience),
+    )? {
         return Err(DbError::Validation(
             "Test is not available to this student".into(),
         ));
@@ -3215,6 +3306,19 @@ pub fn do_submit_peptidovka_test_attempt(
     if attempt.user_id != *student_id {
         return Err(DbError::NotFound(format!("Attempt {attempt_id} not found")));
     }
+    // Load the parent before the idempotency shortcut: a print test must never
+    // accept a submission, even if a stale/forged attempt was already marked
+    // submitted while the test had another audience.
+    let test = PeptidovkaTestRepo::find(conn, &attempt.test_id)?
+        .ok_or_else(|| DbError::NotFound(format!("Test {} not found", attempt.test_id)))?;
+    if test.audience == "print" {
+        // A print test can never legitimately have a student attempt (start
+        // rejects it), but keep submit closed too so a stale/forged attempt
+        // cannot be used against it.
+        return Err(DbError::Validation(
+            "Test is not available to this student".into(),
+        ));
+    }
     if attempt.submitted_at.is_some() {
         return Ok(());
     }
@@ -3231,8 +3335,6 @@ pub fn do_submit_peptidovka_test_attempt(
     // `total_count`, unlike the score, is constrained by generation: dataset
     // drift can shrink a batch but never grow it, so more than the configured
     // count (plus a small tolerance) is a bogus submission.
-    let test = PeptidovkaTestRepo::find(conn, &attempt.test_id)?
-        .ok_or_else(|| DbError::NotFound(format!("Test {} not found", attempt.test_id)))?;
     if total_count > test.peptide_count + TEST_COUNT_DRIFT_TOLERANCE {
         return Err(DbError::Validation("Invalid test score".into()));
     }
@@ -5982,10 +6084,11 @@ mod tests {
             monochrome: false,
             seconds_per_aa: 15,
             backbone_bend: 0.0,
-            available_from: (now - chrono::Duration::hours(1)).to_rfc3339(),
-            available_to: (now + chrono::Duration::hours(1)).to_rfc3339(),
+            available_from: Some((now - chrono::Duration::hours(1)).to_rfc3339()),
+            available_to: Some((now + chrono::Duration::hours(1)).to_rfc3339()),
             seed: Some(1234),
             assigned_codes: serde_json::json!([]),
+            audience: None,
         }
     }
 
@@ -6095,8 +6198,21 @@ mod tests {
         assert!(matches!(create(bad), Err(DbError::Validation(_))));
 
         let mut bad = peptidovka_test_payload();
-        bad.available_from = "not a date".into();
+        bad.available_from = Some("not a date".into());
         assert!(matches!(create(bad), Err(DbError::Validation(_))));
+
+        let mut bad = peptidovka_test_payload();
+        bad.available_from = None;
+        assert!(
+            matches!(create(bad), Err(DbError::Validation(_))),
+            "all/codes keep requiring availableFrom"
+        );
+        let mut bad = peptidovka_test_payload();
+        bad.available_to = None;
+        assert!(
+            matches!(create(bad), Err(DbError::Validation(_))),
+            "all/codes keep requiring availableTo"
+        );
 
         let tests: i64 = conn
             .query_row("SELECT COUNT(*) FROM peptidovka_tests", [], |row| {
@@ -6234,11 +6350,11 @@ mod tests {
             "INSERT INTO peptidovka_tests
                  (id, title, created_by, created_at, updated_at, pool_slugs,
                   peptide_count, peptide_min_length, peptide_max_length,
-                  question_set, monochrome, available_from, available_to, seed)
+                  question_set, monochrome, available_from, available_to, seed, audience)
              VALUES (?1, 'Legacy', ?2, '2026-01-01T00:00:00Z',
                      '2026-01-01T00:00:00Z', '[\"ala\",\"gly\"]', 5, 3, 5,
                      'fixed', 0, '2026-01-01T00:00:00Z',
-                     '2026-01-02T00:00:00Z', 1)",
+                     '2026-01-02T00:00:00Z', 1, 'all')",
             rusqlite::params![test_id, teacher],
         )
         .expect("legacy row without seconds_per_aa");
@@ -6616,8 +6732,8 @@ mod tests {
             ),
         ] {
             let mut payload = peptidovka_test_payload();
-            payload.available_from = from.to_rfc3339();
-            payload.available_to = to.to_rfc3339();
+            payload.available_from = Some(from.to_rfc3339());
+            payload.available_to = Some(to.to_rfc3339());
             let test = do_create_peptidovka_test(&conn, &teacher, payload).expect("create");
             let test_id = Uuid::parse_str(&test.id).expect("uuid");
             assert!(matches!(
@@ -7188,6 +7304,142 @@ mod tests {
         let all =
             do_create_peptidovka_test(&conn, &teacher, peptidovka_test_payload()).expect("all");
         assert!(all.assigned_codes.as_deref().unwrap().is_empty());
+    }
+
+    #[test]
+    fn peptidovka_test_audience_defaults_and_explicit_values() {
+        let conn = setup_conn();
+        let teacher = teacher_id(&conn);
+
+        let all =
+            do_create_peptidovka_test(&conn, &teacher, peptidovka_test_payload()).expect("all");
+        assert_eq!(all.audience, "all", "empty codes keep the old implicit ALL");
+
+        create_student_code(&conn, "ALPHA", SectionAccess::Biomolecules);
+        let mut targeted_payload = peptidovka_test_payload();
+        targeted_payload.assigned_codes = serde_json::json!(["ALPHA"]);
+        let codes = do_create_peptidovka_test(&conn, &teacher, targeted_payload).expect("codes");
+        assert_eq!(
+            codes.audience, "codes",
+            "non-empty codes keep the old implicit targeted audience"
+        );
+
+        let mut explicit_all_payload = peptidovka_test_payload();
+        explicit_all_payload.audience = Some("all".into());
+        let explicit_all =
+            do_create_peptidovka_test(&conn, &teacher, explicit_all_payload).expect("all");
+        assert_eq!(explicit_all.audience, "all");
+
+        let mut explicit_codes_payload = peptidovka_test_payload();
+        explicit_codes_payload.assigned_codes = serde_json::json!(["ALPHA"]);
+        explicit_codes_payload.audience = Some("codes".into());
+        let explicit_codes =
+            do_create_peptidovka_test(&conn, &teacher, explicit_codes_payload).expect("codes");
+        assert_eq!(explicit_codes.audience, "codes");
+        assert_eq!(
+            explicit_codes.assigned_codes.as_deref(),
+            Some(&["ALPHA".to_string()][..])
+        );
+
+        let mut bad = peptidovka_test_payload();
+        bad.audience = Some("students".into());
+        assert!(matches!(
+            do_create_peptidovka_test(&conn, &teacher, bad),
+            Err(DbError::Validation(_))
+        ));
+    }
+
+    #[test]
+    fn print_peptidovka_tests_are_teacher_only_and_use_server_defaults() {
+        let conn = setup_conn();
+        let teacher = teacher_id(&conn);
+        let student = insert_student(&conn, "student");
+
+        // Print deliberately accepts an arbitrary code list and a timer, but
+        // ignores both; absent window bounds get the server-side default.
+        let raw = serde_json::json!({
+            "title": "Tisk",
+            "poolSlugs": ["ala", "gly"],
+            "peptideCount": 5,
+            "peptideMinLength": 2,
+            "peptideMaxLength": 5,
+            "questionSet": "fixed",
+            "secondsPerAa": 120,
+            "assignedCodes": ["NOPE"],
+            "audience": "print",
+        });
+        let payload: CreatePeptidovkaTestPayload =
+            serde_json::from_value(raw).expect("print payload without window");
+        let created = do_create_peptidovka_test(&conn, &teacher, payload).expect("print test");
+        assert_eq!(created.audience, "print");
+        assert_eq!(created.seconds_per_aa, 0);
+        assert_eq!(created.assigned_codes.as_deref(), Some(&[][..]));
+
+        let test_id = Uuid::parse_str(&created.id).expect("uuid");
+        let stored: (String, i64, String, String, String) = conn
+            .query_row(
+                "SELECT assigned_codes, seconds_per_aa, audience,
+                        available_from, available_to
+                 FROM peptidovka_tests WHERE id = ?1",
+                rusqlite::params![test_id],
+                |row| {
+                    Ok((
+                        row.get(0)?,
+                        row.get(1)?,
+                        row.get(2)?,
+                        row.get(3)?,
+                        row.get(4)?,
+                    ))
+                },
+            )
+            .expect("stored print test");
+        assert_eq!(stored.0, "[]", "print stores canonical empty codes");
+        assert_eq!(stored.1, 0, "print is always untimed");
+        assert_eq!(stored.2, "print");
+        let from = stored_instant(&stored.3).expect("default available_from");
+        let to = stored_instant(&stored.4).expect("default available_to");
+        assert!(from <= Utc::now());
+        assert_eq!(
+            to,
+            from.checked_add_months(chrono::Months::new(120))
+                .expect("ten-year window"),
+            "default window is exactly ten calendar years"
+        );
+
+        // Teachers can see and badge the print test; students cannot.
+        let teacher_page = do_list_peptidovka_tests(&conn, &teacher).expect("teacher list");
+        let teacher_view = teacher_page
+            .tests
+            .iter()
+            .find(|view| view.test.id == created.id)
+            .expect("teacher print view");
+        assert_eq!(teacher_view.test.audience, "print");
+        assert!(teacher_view.roster.is_empty());
+
+        let student_views =
+            do_list_available_peptidovka_tests(&conn, &student).expect("student list");
+        assert!(
+            student_views.iter().all(|view| view.test.id != created.id),
+            "print tests are never student-visible"
+        );
+        match do_start_peptidovka_test_attempt(&conn, &student, &test_id) {
+            Err(DbError::Validation(message)) => assert!(message.contains("not available")),
+            other => panic!("expected print start rejection, got {other:?}"),
+        }
+
+        // Even a forged attempt row cannot be submitted against a print test.
+        let attempt = PeptidovkaTestRepo::insert_attempt(&conn, &test_id, &student, 1234)
+            .expect("forged attempt");
+        match do_submit_peptidovka_test_attempt(&conn, &student, &attempt.id, 5, 5, None) {
+            Err(DbError::Validation(message)) => assert!(message.contains("not available")),
+            other => panic!("expected print submit rejection, got {other:?}"),
+        }
+        PeptidovkaTestRepo::mark_submitted(&conn, &attempt.id, &student, 5, 5, None)
+            .expect("mark forged attempt submitted");
+        match do_submit_peptidovka_test_attempt(&conn, &student, &attempt.id, 5, 5, None) {
+            Err(DbError::Validation(message)) => assert!(message.contains("not available")),
+            other => panic!("print must reject even an already-submitted attempt, got {other:?}"),
+        }
     }
 
     #[test]

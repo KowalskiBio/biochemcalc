@@ -1,7 +1,6 @@
 import { ArrowLeft, ArrowRight, Settings2 } from "lucide-react"
 import { useCallback, useEffect, useRef, useState } from "react"
 
-import { PeptideExportMenu } from "@/components/peptidovka/peptide-export-menu"
 import { Button } from "@/components/ui/button"
 import { Card, CardContent } from "@/components/ui/card"
 import { Input } from "@/components/ui/input"
@@ -254,15 +253,6 @@ export function PeptidovkaPractice({ mode, onExit }: { mode: PeptidovkaMode; onE
             maxWidth={640}
             title={peptidovkaStrings.structureLabel}
             className="max-w-full !h-auto [&>svg]:h-auto [&>svg]:max-w-full"
-          />
-        </div>
-        <div className="flex justify-center pt-1">
-          <PeptideExportMenu
-            smiles={peptide.smiles}
-            orientationDeg={peptide.orientationDeg}
-            peptideBackbone={peptide.peptideBackbone}
-            monochrome={master}
-            fileName={`peptid-${round}`}
           />
         </div>
       </div>

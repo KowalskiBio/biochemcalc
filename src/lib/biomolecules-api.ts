@@ -300,6 +300,11 @@ export interface PeptidovkaTest {
    * (the default for tests created before audiences existed).
    */
   assignedCodes: string[]
+  /**
+   * Teacher-facing audience: `all` students, selected invite `codes`, or a
+   * teacher-only `print` artifact.
+   */
+  audience: "all" | "codes" | "print"
 }
 
 /** One student's attempt on a Peptidovka test, as seen by the teacher. */
@@ -384,14 +389,20 @@ export interface CreatePeptidovkaTestInput {
   monochrome?: boolean
   /** Optional for older callers; the server defaults and validates 0..=1. */
   backboneBend?: number
-  availableFrom: string
-  availableTo: string
+  /** Required for `all`/`codes`; `print` may omit them (server defaults). */
+  availableFrom?: string
+  availableTo?: string
   /** Optional client-chosen seed; omitted means the server generates one. */
   seed?: number
   /**
    * Student invite codes to target. Omitted or `[]` means ALL students.
    */
   assignedCodes?: string[]
+  /**
+   * `all`, `codes`, or teacher-only `print`. Omitted derives the historical
+   * behaviour: `codes` when `assignedCodes` is non-empty, otherwise `all`.
+   */
+  audience?: "all" | "codes" | "print"
 }
 
 /** Body accepted by `createBiomoleculeTest`; ids are client-resolved. */
