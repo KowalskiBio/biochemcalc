@@ -217,12 +217,8 @@ function PeptidovkaModeSection({ settings, pool }: ModeSectionProps) {
               value={secondsText}
               onChange={(event) => setSecondsText(event.target.value)}
               aria-invalid={!secondsValid}
-              aria-describedby={`${settings.mode}-seconds-hint`}
               className="max-w-[8rem] font-mono tabular-nums"
             />
-            <p id={`${settings.mode}-seconds-hint`} className="text-xs text-muted-foreground">
-              {peptidovkaStrings.secondsPerAaHint}
-            </p>
           </div>
           <div className="space-y-2">
             <Label htmlFor={`${settings.mode}-backbone-bend`}>

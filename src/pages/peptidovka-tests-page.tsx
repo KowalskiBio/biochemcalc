@@ -22,15 +22,25 @@ import { useToast } from "@/hooks/use-toast"
 import { cs } from "@/i18n/cs"
 import {
   biomoleculesApi,
+  type PeptidovkaTest,
   type PeptidovkaTestQuestionSet,
   type PeptidovkaTestsTeacherPage,
   type PeptidovkaTestTeacherView,
 } from "@/lib/biomolecules-api"
 import { extractErrorMessage } from "@/lib/http"
 import { PEPTIDE_FAMILY_SLUGS, TRAIT, traitOf } from "@/lib/molecules"
+import {
+  exportStructureSheetAsPng,
+  exportStructureSheetAsSvg,
+} from "@/lib/molecules/render/export-sheet"
+import type { StructureExportOptions } from "@/lib/molecules/render/export-structure"
 import { nLeftOrientationDeg } from "@/lib/peptides"
 import { normalizeChainInput } from "@/lib/peptides/answer"
-import { peptideBackboneForRender, regradePeptidovkaAttempt } from "@/lib/peptides/test"
+import {
+  generatePeptidovkaTestRun,
+  peptideBackboneForRender,
+  regradePeptidovkaAttempt,
+} from "@/lib/peptides/test"
 import { stripRichMarkup } from "@/lib/rich-text"
 import { cn } from "@/lib/utils"
 import { useBiomoleculeDataLoaded, useBiomoleculeDataStore } from "@/stores/biomolecule-data-store"
@@ -97,7 +107,7 @@ interface DraftState {
   weightTexts: Record<string, string>
   countText: string
   secondsText: string
-  audienceMode: "all" | "codes"
+  audienceMode: "all" | "codes" | "print"
   assignedCodes: string[]
   minLengthText: string
   maxLengthText: string
@@ -193,6 +203,9 @@ export function PeptidovkaTestCreatePage() {
   const maxLength = Number.parseInt(draft.maxLengthText, 10)
   const fromIso = draft.fromLocal === "" ? null : new Date(draft.fromLocal).toISOString()
   const toIso = draft.toLocal === "" ? null : new Date(draft.toLocal).toISOString()
+  const isPrint = draft.audienceMode === "print"
+  const windowValid =
+    fromIso !== null && toIso !== null && new Date(fromIso).getTime() < new Date(toIso).getTime()
   const formValid =
     draft.title.trim().length > 0 &&
     draft.title.trim().length <= 120 &&
@@ -202,16 +215,13 @@ export function PeptidovkaTestCreatePage() {
     Number.isInteger(count) &&
     count >= 1 &&
     count <= PEPTIDE_COUNT_MAX &&
-    secondsValid &&
+    (isPrint || secondsValid) &&
     Number.isInteger(minLength) &&
     Number.isInteger(maxLength) &&
     minLength >= PEPTIDE_LENGTH_MIN &&
     maxLength <= PEPTIDE_LENGTH_MAX &&
     minLength <= maxLength &&
-    (draft.audienceMode === "all" || draft.assignedCodes.length > 0) &&
-    fromIso !== null &&
-    toIso !== null &&
-    new Date(fromIso).getTime() < new Date(toIso).getTime()
+    (isPrint || ((draft.audienceMode === "all" || draft.assignedCodes.length > 0) && windowValid))
 
   const invalidMessage = !formValid
     ? !weightsValid
@@ -222,7 +232,7 @@ export function PeptidovkaTestCreatePage() {
           ? peptidovkaStrings.invalidBackboneBend
           : !Number.isInteger(count) || count < 1 || count > PEPTIDE_COUNT_MAX
             ? testyStrings.invalidCount
-            : !secondsValid
+            : !isPrint && !secondsValid
               ? peptidovkaStrings.invalidSeconds
               : !Number.isInteger(minLength) ||
                   !Number.isInteger(maxLength) ||
@@ -230,7 +240,7 @@ export function PeptidovkaTestCreatePage() {
                   maxLength > PEPTIDE_LENGTH_MAX ||
                   minLength > maxLength
                 ? testyStrings.invalidLength
-                : draft.audienceMode === "codes" && draft.assignedCodes.length === 0
+                : !isPrint && draft.audienceMode === "codes" && draft.assignedCodes.length === 0
                   ? testyStrings.audienceEmpty
                   : null
     : null
@@ -239,21 +249,33 @@ export function PeptidovkaTestCreatePage() {
     if (!formValid || creating) return
     setCreating(true)
     try {
-      await biomoleculesApi.createPeptidovkaTest({
+      const shared = {
         title: draft.title.trim(),
         poolSlugs,
         poolWeights,
         peptideCount: count,
-        secondsPerAa: seconds,
         peptideMinLength: minLength,
         peptideMaxLength: maxLength,
-        assignedCodes: draft.audienceMode === "all" ? [] : draft.assignedCodes,
         questionSet: draft.questionSet,
         monochrome: draft.monochrome,
         backboneBend,
-        availableFrom: fromIso ?? "",
-        availableTo: toIso ?? "",
-      })
+      }
+      if (isPrint) {
+        await biomoleculesApi.createPeptidovkaTest({
+          ...shared,
+          secondsPerAa: 0,
+          audience: "print",
+          assignedCodes: [],
+        })
+      } else {
+        await biomoleculesApi.createPeptidovkaTest({
+          ...shared,
+          secondsPerAa: seconds,
+          assignedCodes: draft.audienceMode === "all" ? [] : draft.assignedCodes,
+          availableFrom: fromIso ?? "",
+          availableTo: toIso ?? "",
+        })
+      }
       toast({ title: testyStrings.createSuccess })
       setDraft((current) => ({
         ...initialDraft(),
@@ -339,27 +361,25 @@ export function PeptidovkaTestCreatePage() {
                 className="w-28 max-w-full font-mono tabular-nums"
               />
             </div>
-            <div className="space-y-2">
-              <Label htmlFor="peptide-seconds">{peptidovkaStrings.secondsPerAaLabel}</Label>
-              <Input
-                id="peptide-seconds"
-                type="number"
-                inputMode="numeric"
-                min={0}
-                max={120}
-                step={1}
-                value={draft.secondsText}
-                onChange={(event) =>
-                  setDraft((current) => ({ ...current, secondsText: event.target.value }))
-                }
-                aria-invalid={!secondsValid}
-                aria-describedby="peptide-seconds-hint"
-                className="w-28 max-w-full font-mono tabular-nums"
-              />
-              <p id="peptide-seconds-hint" className="text-xs text-muted-foreground">
-                {testyStrings.secondsPerAaHint}
-              </p>
-            </div>
+            {!isPrint && (
+              <div className="space-y-2">
+                <Label htmlFor="peptide-seconds">{peptidovkaStrings.secondsPerAaLabel}</Label>
+                <Input
+                  id="peptide-seconds"
+                  type="number"
+                  inputMode="numeric"
+                  min={0}
+                  max={120}
+                  step={1}
+                  value={draft.secondsText}
+                  onChange={(event) =>
+                    setDraft((current) => ({ ...current, secondsText: event.target.value }))
+                  }
+                  aria-invalid={!secondsValid}
+                  className="w-28 max-w-full font-mono tabular-nums"
+                />
+              </div>
+            )}
             <div className="space-y-2">
               <Label htmlFor="peptide-min-length">{peptidovkaStrings.minLenLabel}</Label>
               <Input
@@ -506,7 +526,20 @@ export function PeptidovkaTestCreatePage() {
                 />
                 {testyStrings.audienceCodes}
               </label>
+              <label className="flex cursor-pointer items-center gap-2 text-sm">
+                <input
+                  type="radio"
+                  name="peptidovka-audience-mode"
+                  checked={draft.audienceMode === "print"}
+                  onChange={() => setDraft((current) => ({ ...current, audienceMode: "print" }))}
+                  className="size-4 accent-[var(--primary)]"
+                />
+                {testyStrings.audiencePrint}
+              </label>
             </div>
+            {draft.audienceMode === "print" && (
+              <p className="text-xs text-muted-foreground">{testyStrings.audiencePrintHint}</p>
+            )}
             {draft.audienceMode === "codes" && (
               <div className="max-h-40 space-y-1 overflow-y-auto rounded-[4px] border p-2">
                 {(codes ?? []).map((entry) => {
@@ -542,32 +575,34 @@ export function PeptidovkaTestCreatePage() {
             )}
           </div>
 
-          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-            <div className="space-y-2">
-              <Label htmlFor="peptide-test-from">{testyStrings.availableFromLabel}</Label>
-              <Input
-                id="peptide-test-from"
-                type="datetime-local"
-                lang="cs-CZ"
-                value={draft.fromLocal}
-                onChange={(event) =>
-                  setDraft((current) => ({ ...current, fromLocal: event.target.value }))
-                }
-              />
+          {!isPrint && (
+            <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+              <div className="space-y-2">
+                <Label htmlFor="peptide-test-from">{testyStrings.availableFromLabel}</Label>
+                <Input
+                  id="peptide-test-from"
+                  type="datetime-local"
+                  lang="cs-CZ"
+                  value={draft.fromLocal}
+                  onChange={(event) =>
+                    setDraft((current) => ({ ...current, fromLocal: event.target.value }))
+                  }
+                />
+              </div>
+              <div className="space-y-2">
+                <Label htmlFor="peptide-test-to">{testyStrings.availableToLabel}</Label>
+                <Input
+                  id="peptide-test-to"
+                  type="datetime-local"
+                  lang="cs-CZ"
+                  value={draft.toLocal}
+                  onChange={(event) =>
+                    setDraft((current) => ({ ...current, toLocal: event.target.value }))
+                  }
+                />
+              </div>
             </div>
-            <div className="space-y-2">
-              <Label htmlFor="peptide-test-to">{testyStrings.availableToLabel}</Label>
-              <Input
-                id="peptide-test-to"
-                type="datetime-local"
-                lang="cs-CZ"
-                value={draft.toLocal}
-                onChange={(event) =>
-                  setDraft((current) => ({ ...current, toLocal: event.target.value }))
-                }
-              />
-            </div>
-          </div>
+          )}
 
           {invalidMessage !== null && <p className="text-sm text-destructive">{invalidMessage}</p>}
 
@@ -801,6 +836,119 @@ function PeptidovkaAttemptDetail({
   )
 }
 
+function PeptidovkaPrintPanel({
+  test,
+  allMolecules,
+}: {
+  test: PeptidovkaTest
+  allMolecules: import("@/lib/biomolecules-api").Biomolecule[]
+}) {
+  const { toast } = useToast()
+  const [exporting, setExporting] = useState<"svg" | "png" | null>(null)
+  const run = useMemo(
+    () => generatePeptidovkaTestRun(test, test.seed, allMolecules),
+    [test, allMolecules],
+  )
+
+  if (run === null) {
+    return <p className="text-sm text-muted-foreground">{testyStrings.detailUnavailable}</p>
+  }
+
+  const exportSheet = async (format: "svg" | "png") => {
+    if (exporting !== null) return
+    setExporting(format)
+    const items: StructureExportOptions[] = run.chains.map((_, index) => {
+      const structure = run.structures[index] ?? { smiles: "", nIndex: 0 }
+      return {
+        smiles: structure.smiles,
+        orientationDeg: nLeftDeg(structure.smiles, structure.nIndex),
+        monochrome: test.monochrome,
+        peptideBackbone: peptideBackboneForRender(run.peptideBackbones[index]),
+        fileName: `peptid-${index + 1}`,
+        title: testyStrings.peptideNumber.replace("{number}", String(index + 1)),
+      }
+    })
+    const options = {
+      labels: run.chains.map((_, index) =>
+        testyStrings.peptideNumber.replace("{number}", String(index + 1)),
+      ),
+      fileName: test.title,
+    }
+    try {
+      if (format === "svg") await exportStructureSheetAsSvg(items, options)
+      else await exportStructureSheetAsPng(items, options)
+    } catch {
+      toast({ title: peptidovkaStrings.export.error, variant: "destructive" })
+    } finally {
+      setExporting(null)
+    }
+  }
+
+  return (
+    <div className="space-y-3">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <p className="text-sm font-medium">{testyStrings.printPanelTitle}</p>
+        <div className="flex flex-wrap gap-2">
+          <Button
+            size="sm"
+            variant="outline"
+            disabled={exporting !== null}
+            onClick={() => void exportSheet("svg")}
+          >
+            {exporting === "svg" ? peptidovkaStrings.export.exporting : testyStrings.exportSheetSvg}
+          </Button>
+          <Button
+            size="sm"
+            variant="outline"
+            disabled={exporting !== null}
+            onClick={() => void exportSheet("png")}
+          >
+            {exporting === "png" ? peptidovkaStrings.export.exporting : testyStrings.exportSheetPng}
+          </Button>
+        </div>
+      </div>
+      <ol className="space-y-3">
+        {run.chains.map((chain, index) => {
+          const structure = run.structures[index] ?? { smiles: "", nIndex: 0 }
+          const peptideBackbone = peptideBackboneForRender(run.peptideBackbones[index])
+          return (
+            <li
+              // biome-ignore lint/suspicious/noArrayIndexKey: fixed list, and two peptides may be identical
+              key={`${test.id}-${index}`}
+              className="rounded-[4px] border p-3"
+            >
+              <p className="font-mono text-[10px] uppercase tracking-wider text-muted-foreground">
+                {testyStrings.peptideNumber.replace("{number}", String(index + 1))}
+              </p>
+              <div className="mt-2 flex min-w-0 justify-center">
+                <StructureView
+                  smiles={structure.smiles}
+                  orientationDeg={nLeftDeg(structure.smiles, structure.nIndex)}
+                  monochrome={test.monochrome}
+                  peptideBackbone={peptideBackbone}
+                  size={200}
+                  title={peptidovkaStrings.structureLabel}
+                  className="max-w-full"
+                />
+              </div>
+              <div className="mt-2 flex justify-center">
+                <PeptideExportMenu
+                  smiles={structure.smiles}
+                  orientationDeg={nLeftDeg(structure.smiles, structure.nIndex)}
+                  monochrome={test.monochrome}
+                  peptideBackbone={peptideBackbone}
+                  chain={chain}
+                  fileName={`peptid-${index + 1}`}
+                />
+              </div>
+            </li>
+          )
+        })}
+      </ol>
+    </div>
+  )
+}
+
 export function PeptidovkaTestResultsPage() {
   const loaded = useBiomoleculeDataLoaded()
   const allMolecules = useBiomoleculeDataStore((s) => s.molecules)
@@ -929,6 +1077,16 @@ export function PeptidovkaTestResultsPage() {
                     <Badge variant="secondary">
                       {view.test.monochrome ? testyStrings.monoBadge : testyStrings.colorBadge}
                     </Badge>
+                    <Badge variant="secondary">
+                      {view.test.audience === "print"
+                        ? testyStrings.audiencePrintBadge
+                        : view.test.audience === "codes"
+                          ? testyStrings.audienceCodesBadge.replace(
+                              "{count}",
+                              String(view.test.assignedCodes.length),
+                            )
+                          : testyStrings.audienceAllBadge}
+                    </Badge>
                   </div>
                 </CardHeader>
                 <CardContent className="space-y-3">
@@ -970,19 +1128,22 @@ export function PeptidovkaTestResultsPage() {
                     </div>
                   </div>
 
-                  {expanded && (
-                    <AttemptRows
-                      view={view}
-                      allMolecules={allMolecules}
-                      onDetail={(attempt) =>
-                        setDetailAttempt({
-                          testId: view.test.id,
-                          username: attempt.username,
-                          attempt,
-                        })
-                      }
-                    />
-                  )}
+                  {expanded &&
+                    (view.test.audience === "print" ? (
+                      <PeptidovkaPrintPanel test={view.test} allMolecules={allMolecules} />
+                    ) : (
+                      <AttemptRows
+                        view={view}
+                        allMolecules={allMolecules}
+                        onDetail={(attempt) =>
+                          setDetailAttempt({
+                            testId: view.test.id,
+                            username: attempt.username,
+                            attempt,
+                          })
+                        }
+                      />
+                    ))}
                   {detailAttempt !== null && detailAttempt.testId === view.test.id && (
                     <PeptidovkaAttemptDetail
                       test={view.test}
