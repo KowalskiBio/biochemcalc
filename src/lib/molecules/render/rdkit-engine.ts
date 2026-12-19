@@ -10,6 +10,7 @@
 
 import initRDKitModule from "@rdkit/rdkit"
 import wasmUrl from "@rdkit/rdkit/RDKit_minimal.wasm?url"
+import { transformPoints } from "@/lib/molecules/orientation"
 
 export interface Mol {
   is_valid(): boolean
@@ -81,6 +82,8 @@ export interface NaturalDrawOptions {
   padding?: number
   /** Draw stereochemistry wedges (default RDKit's own setting). */
   wedgeBonds?: boolean
+  /** Rotate the diagram in the same direction as `transformPoints`. */
+  orientationDeg?: number
 }
 
 /** Uniform depiction scale: one canvas pixel scale for every biomolecule bond. */
@@ -323,6 +326,18 @@ export function drawWithNaturalSize(mol: Mol, options: NaturalDrawOptions = {}):
   const bondLength = options.bondLength ?? DEFAULT_NATURAL_BOND_LENGTH
   const padding = options.padding ?? DEFAULT_NATURAL_PADDING
   const snapshot = snapshotFromMol(mol)
+  const orientationDeg = options.orientationDeg ?? 0
+  if (orientationDeg !== 0) {
+    // Measure the rotated canvas without changing the molecule being drawn.
+    const points = transformPoints(
+      snapshot.atoms.map((atom) => atom.pos),
+      orientationDeg,
+      false,
+    )
+    snapshot.atoms.forEach((atom, index) => {
+      atom.pos = points[index]
+    })
+  }
   const { width, height } = naturalCanvasSize(snapshot, bondLength, padding)
   const details: Record<string, number | boolean> = {
     width,
@@ -334,6 +349,10 @@ export function drawWithNaturalSize(mol: Mol, options: NaturalDrawOptions = {}):
   }
   if (options.wedgeBonds !== undefined) {
     details.wedgeBonds = options.wedgeBonds
+  }
+  if (orientationDeg !== 0) {
+    // RDKit's drawing option uses the opposite sign from our y-up transform.
+    details.rotate = -orientationDeg
   }
   return mol.get_svg_with_highlights(JSON.stringify(details))
 }
