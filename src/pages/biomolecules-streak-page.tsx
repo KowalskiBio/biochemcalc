@@ -1,7 +1,11 @@
 import { ArrowLeft, Flag, RotateCcw, Target, Timer, Trophy } from "lucide-react"
 import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { Link, useSearchParams } from "react-router-dom"
-
+import {
+  QuizOptionGrid,
+  STRUCTURE_OPTION_BUTTON_CLASS,
+  StructureOption,
+} from "@/components/biomolecules/quiz-option-layout"
 import { BiomoleculeReportQuestionDialog } from "@/components/biomolecules/report-question-dialog"
 import {
   autopsyPairFor,
@@ -206,21 +210,12 @@ function OptionButton({
         "flex min-h-[44px] min-w-0 items-center justify-center rounded-[4px] border bg-card p-2 sm:p-3",
         "transition-colors duration-150",
         FOCUS_RING_CLASS,
+        option.display === "structure" && STRUCTURE_OPTION_BUTTON_CLASS,
         stateClass,
       )}
     >
       {option.display === "structure" ? (
-        <div aria-hidden="true">
-          <StructureView
-            smiles={option.smiles ?? ""}
-            projection={option.projection}
-            haworth={option.haworth ?? true}
-            fischer={option.fischer ?? true}
-            orientationDeg={option.orientationDeg}
-            size={150}
-            monochrome={monochrome}
-          />
-        </div>
+        <StructureOption option={option} monochrome={monochrome} />
       ) : (
         <span
           className={cn(
@@ -573,6 +568,9 @@ export function BiomoleculesStreakPage({ kind }: { kind: BiomoleculeStreakKind }
     failed && !master
       ? autopsyPairFor(question, selectedOption, correctOption, round.config.molecules)
       : null
+  const hasStructureOptions = question.options.some((option) => option.display === "structure")
+  const wideStructureOptions = !master && !autopsy && hasStructureOptions
+  const readingWidth = wideStructureOptions ? "mx-auto w-full max-w-2xl" : undefined
 
   // The dialog collects only the message; this callback freezes the snapshot
   // of the question on screen (the streak serves one at a time) and posts it.
@@ -595,10 +593,14 @@ export function BiomoleculesStreakPage({ kind }: { kind: BiomoleculeStreakKind }
   }
 
   return (
-    <div className="mx-auto w-full max-w-2xl space-y-6">
-      <BackLink href="/biomolekuly/test" label={streakStrings.resultsBackToModes} />
+    <div
+      className={cn("mx-auto w-full space-y-6", wideStructureOptions ? "max-w-5xl" : "max-w-2xl")}
+    >
+      <div className={readingWidth}>
+        <BackLink href="/biomolekuly/test" label={streakStrings.resultsBackToModes} />
+      </div>
 
-      <div className="flex items-start justify-between gap-4">
+      <div className={cn("flex items-start justify-between gap-4", readingWidth)}>
         <div>
           <h1 className="text-2xl font-semibold tracking-tight text-foreground">
             {streakStrings.activeTitle}
@@ -623,7 +625,7 @@ export function BiomoleculesStreakPage({ kind }: { kind: BiomoleculeStreakKind }
         </div>
       </div>
 
-      <div className="relative space-y-2 py-2 text-center">
+      <div className={cn("relative space-y-2 py-2 text-center", readingWidth)}>
         <Button
           variant="ghost"
           size="icon"
@@ -663,16 +665,7 @@ export function BiomoleculesStreakPage({ kind }: { kind: BiomoleculeStreakKind }
           )}
         />
       ) : (
-        <div
-          className={cn(
-            "grid gap-3 sm:grid-cols-2",
-            // Structures sit two per row even on a phone: four stacked drawings
-            // would mean scrolling past every option.
-            question.options.some((option) => option.display === "structure")
-              ? "grid-cols-2"
-              : "grid-cols-1",
-          )}
-        >
+        <QuizOptionGrid structures={hasStructureOptions}>
           {question.options.map((option, i) => (
             <OptionButton
               key={option.key}
@@ -685,11 +678,14 @@ export function BiomoleculesStreakPage({ kind }: { kind: BiomoleculeStreakKind }
               onSelect={() => selectOption(option.key)}
             />
           ))}
-        </div>
+        </QuizOptionGrid>
       )}
 
       {failed && (
-        <div className="flex items-center justify-between gap-4" aria-live="polite">
+        <div
+          className={cn("flex items-center justify-between gap-4", readingWidth)}
+          aria-live="polite"
+        >
           <div className="space-y-0.5">
             <p className="text-sm font-medium text-destructive">
               {run.correctCount === 0
