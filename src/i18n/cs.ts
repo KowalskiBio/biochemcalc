@@ -859,7 +859,8 @@ export const cs = {
       instructionLetter: "Odpovězte zkratkou (např. Ala, Gly, Tyr).",
       instructionName: "Odpovězte názvem (např. Alanin).",
       instructionNameStereo: "Uveďte také L-/D-.",
-      instructionNameAnomer: "Znak α/β zapište jako a/b.",
+      instructionNameGreek:
+        "Řecké znaky zapište jako písmena (α → a, β → b, γ → g, δ → d, ε → e, ω → o).",
       noTypesHint: "Vyberte alespoň jeden typ otázky.",
       noHardTypesHint: "Tato kategorie nemá žádné typy otázek pro těžkou obtížnost.",
       start: "Začít procvičovat",

@@ -401,6 +401,24 @@ describe("normalizeQuizAnswer", () => {
     expect(normalizeQuizAnswer("glukózová")).toBe("glukozova")
   })
 
+  it("canonicalizes gamma and the Czech alfa spelling", () => {
+    expect(normalizeQuizAnswer("γ-aminomáselná kyselina")).toBe("gaminomaselnakyselina")
+    expect(normalizeQuizAnswer("g-aminomaselna kyselina")).toBe("gaminomaselnakyselina")
+    expect(normalizeQuizAnswer("gamma-aminomáselná kyselina")).toBe(
+      normalizeQuizAnswer("gama aminomaselna kyselina"),
+    )
+    expect(normalizeQuizAnswer("alfa-D-glukóza")).toBe(normalizeQuizAnswer("α-D-glukóza"))
+    expect(normalizeQuizAnswer("betagama")).toBe("betagama")
+  })
+
+  it("canonicalizes the remaining Greek letters for future names", () => {
+    expect(normalizeQuizAnswer("δ-aminolevulová kyselina")).toBe("daminolevulovakyselina")
+    expect(normalizeQuizAnswer("delta-aminolevulová kyselina")).toBe("daminolevulovakyselina")
+    expect(normalizeQuizAnswer("ε-aminokapronová kyselina")).toBe("eaminokapronovakyselina")
+    expect(normalizeQuizAnswer("omega-3")).toBe("o3")
+    expect(normalizeQuizAnswer("ω-3")).toBe("o3")
+  })
+
   it("is idempotent", () => {
     const once = normalizeQuizAnswer(" Α – D – GLUKÓZA ")
     expect(normalizeQuizAnswer(once)).toBe(once)
@@ -409,34 +427,40 @@ describe("normalizeQuizAnswer", () => {
 
 describe("openAnswerNamePrefixFlags", () => {
   it("raises both flags for a canonical sugar name", () => {
-    expect(openAnswerNamePrefixFlags(["α-D-glukóza"])).toEqual({ stereo: true, anomer: true })
+    expect(openAnswerNamePrefixFlags(["α-D-glukóza"])).toEqual({ stereo: true, greek: true })
   })
 
   it("sees prefixes after other name parts, like 2-deoxy-β-D-ribóza", () => {
-    expect(openAnswerNamePrefixFlags(["2-deoxy-β-D-ribóza"])).toEqual({
-      stereo: true,
-      anomer: true,
-    })
+    expect(openAnswerNamePrefixFlags(["2-deoxy-β-D-ribóza"])).toEqual({ stereo: true, greek: true })
   })
 
-  it("flags stereo alone when no answer carries α/β", () => {
+  it("flags stereo alone when no answer carries a Greek letter", () => {
     expect(openAnswerNamePrefixFlags(["D-fruktóza", "fruktoza"])).toEqual({
       stereo: true,
-      anomer: false,
+      greek: false,
     })
   })
 
   it("flags neither for plain names", () => {
-    expect(openAnswerNamePrefixFlags(["alanin", "Ala"])).toEqual({
-      stereo: false,
-      anomer: false,
-    })
+    expect(openAnswerNamePrefixFlags(["alanin", "Ala"])).toEqual({ stereo: false, greek: false })
   })
 
   it("ignores L/D letters that are not dash-separated descriptors", () => {
-    expect(openAnswerNamePrefixFlags(["lysin", "DALA"])).toEqual({
+    expect(openAnswerNamePrefixFlags(["lysin", "DALA"])).toEqual({ stereo: false, greek: false })
+  })
+
+  it("flags any Greek letter after a word boundary, mid-name or leading", () => {
+    expect(openAnswerNamePrefixFlags(["kyselina γ-aminomáselná"])).toEqual({
       stereo: false,
-      anomer: false,
+      greek: true,
+    })
+    expect(openAnswerNamePrefixFlags(["kyselina δ-aminolevulová"])).toEqual({
+      stereo: false,
+      greek: true,
+    })
+    expect(openAnswerNamePrefixFlags(["ω-3 mastná kyselina"])).toEqual({
+      stereo: false,
+      greek: true,
     })
   })
 })

@@ -132,7 +132,7 @@ function answerInstruction(question: QuizQuestion): string {
   const flags = openAnswerNamePrefixFlags(open.acceptedAnswers)
   const extras: string[] = []
   if (flags.stereo) extras.push(quizStrings.instructionNameStereo)
-  if (flags.anomer) extras.push(quizStrings.instructionNameAnomer)
+  if (flags.greek) extras.push(quizStrings.instructionNameGreek)
   return extras.length === 0 ? base : `${base} ${extras.join(" ")}`
 }
 
