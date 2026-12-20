@@ -28,6 +28,7 @@ import {
 } from "@/lib/molecules/render/haworth-layout"
 import { snapshotFromPreprocessor } from "@/lib/molecules/render/pipeline-snapshot"
 import {
+  drawDetailsJson,
   drawWithNaturalSize,
   getMolBlock,
   type Mol,
@@ -268,7 +269,9 @@ export function prepareStructureRender(
         recognized: false,
         svg: opts.natural
           ? drawWithNaturalSize(mol, { bondLength: opts.bondLength, wedgeBonds: true })
-          : mol.get_svg(opts.width, opts.height),
+          : mol.get_svg_with_highlights(
+              drawDetailsJson({ width: opts.width, height: opts.height }),
+            ),
         molblock: getMolBlock(mol),
       }
     }
@@ -534,7 +537,7 @@ function drawMol(mol: Mol, opts: ResolvedOptions, wedgeBonds: boolean): string {
     height: opts.height,
     wedgeBonds,
   }
-  return mol.get_svg_with_highlights(JSON.stringify(details))
+  return mol.get_svg_with_highlights(drawDetailsJson(details))
 }
 
 /**

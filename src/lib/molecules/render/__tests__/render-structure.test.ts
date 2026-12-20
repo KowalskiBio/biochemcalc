@@ -6,12 +6,14 @@
 
 import { beforeAll, describe, expect, it } from "vitest"
 import {
+  ATOM_COLOR_FALLBACK,
   ATOM_COLOR_NEUTRAL,
   ATOM_COLOR_NEUTRAL_DARK,
   ATOM_COLOR_NITROGEN,
   ATOM_COLOR_OXYGEN,
   ATOM_COLOR_PHOSPHORUS,
   ATOM_COLOR_SULFUR,
+  FALLBACK_PALETTE_SENTINEL,
   RDKIT_DEFAULT_ATOM_COLORS,
 } from "@/lib/molecules/render/atom-palette"
 import { ensureRdkit, parseMol, snapshotFromMol } from "@/lib/molecules/render/rdkit-engine"
@@ -697,7 +699,9 @@ describe("natural-size rendering", () => {
     // top z-layer so construction strokes can never paint over a glyph.
     const golden: Record<string, string> = {
       cholesterol: "6f8480a5",
-      chlorophyll: "8a1ceabe",
+      // Re-recorded when the metal palette landed: chlorophyll's Mg glyph
+      // carries the steel accent instead of the neutral ink.
+      chlorophyll: "ce68cfe0",
       glucose: "cb50ca23",
     }
     expect(digest(render(CHOLESTEROL, { natural: false }).svg.outerHTML)).toBe(golden.cholesterol)
@@ -779,6 +783,43 @@ describe("theme", () => {
         }
       }
     }
+  })
+
+  it("paints accent-less atoms with the shared fallback grey in both themes", () => {
+    const cases: [name: string, smiles: string][] = [
+      ["heme (Fe)", HEME],
+      ["chlorophyll (Mg)", CHLOROPHYLL_PUBCHEM],
+      ["B12 (Co)", B12],
+      ["selenocysteine (Se)", "N[C@@H](C[SeH])C(=O)O"],
+      ["chloroalanine (Cl)", "N[C@@H](CCCl)C(=O)O"],
+      ["boronic acid (B)", "CC(B(O)O)O"],
+    ]
+    for (const [name, smiles] of cases) {
+      for (const theme of ["light", "dark"] as const) {
+        const markup = render(smiles, { theme }).svg.outerHTML.toLowerCase()
+        expect(markup, `${name} (${theme}) carries the fallback grey`).toContain(
+          ATOM_COLOR_FALLBACK.toLowerCase(),
+        )
+        expect(markup, `${name} (${theme}) drops the sentinel`).not.toContain(
+          FALLBACK_PALETTE_SENTINEL.toLowerCase(),
+        )
+      }
+    }
+    // The palette overrides RDKit's stock halogen hues – no legacy hex survives.
+    const chloro = render("N[C@@H](CCCl)C(=O)O", { theme: "light" }).svg.outerHTML.toLowerCase()
+    expect(chloro).not.toContain("#00cc00")
+    expect(chloro).not.toContain("#33cccc")
+  })
+
+  it("keeps C and H on the neutral ink while N/O/S/P keep their accents", () => {
+    // The control case for the fallback palette: alanine must render exactly
+    // as before the palette existed – N blue, O red, everything else neutral.
+    const markup = render(ALANINE, { theme: "light" }).svg.outerHTML.toLowerCase()
+    expect(markup).toContain(ATOM_COLOR_NITROGEN.toLowerCase())
+    expect(markup).toContain(ATOM_COLOR_OXYGEN.toLowerCase())
+    expect(markup).toContain(ATOM_COLOR_NEUTRAL.toLowerCase())
+    expect(markup).not.toContain(ATOM_COLOR_FALLBACK.toLowerCase())
+    expect(markup).not.toContain(FALLBACK_PALETTE_SENTINEL.toLowerCase())
   })
 })
 

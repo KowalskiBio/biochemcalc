@@ -16,6 +16,7 @@
 import { transformPoints } from "@/lib/molecules/orientation"
 import { type HaworthOverlay, prepareStructureRender } from "@/lib/molecules/render/haworth-rdkit"
 import {
+  drawDetailsJson,
   drawWithNaturalSize,
   type Mol,
   molblockWithPositions,
@@ -329,7 +330,7 @@ function drawMol(mol: Mol, options: DrawOptions): string {
     })
   }
   return mol.get_svg_with_highlights(
-    JSON.stringify({
+    drawDetailsJson({
       width: options.width,
       height: options.height,
       wedgeBonds: options.wedgeBonds,
