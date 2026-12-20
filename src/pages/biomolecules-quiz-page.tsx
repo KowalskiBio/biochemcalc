@@ -48,6 +48,7 @@ import {
   isOpenAnswerCorrect,
   isQuizTargetEligible,
   normalizeQuizAnswer,
+  openAnswerNamePrefixFlags,
   type QuizMode,
   type QuizMolecule,
   type QuizOption,
@@ -151,11 +152,24 @@ function BackLink({ href, label }: { href: string; label: string }) {
   )
 }
 
-/** What the free-text answer should look like, per question type. */
-function answerInstruction(type: QuizQuestionType): string {
-  return type === "nameToLetter" || type === "structureToLetter"
-    ? quizStrings.instructionLetter
-    : quizStrings.instructionName
+/** What the free-text answer should look like, per question type. Name
+ * answers add what the expected name itself carries: an L-/D- descriptor and
+ * an α/β character, since `normalizeQuizAnswer` compares them (α/β as a/b)
+ * and drops nothing else. */
+function answerInstruction(question: QuizQuestion): string {
+  const base =
+    question.type === "nameToLetter" || question.type === "structureToLetter"
+      ? quizStrings.instructionLetter
+      : quizStrings.instructionName
+  const open = question.openAnswer
+  if (open === undefined || open.kind !== "name") {
+    return base
+  }
+  const flags = openAnswerNamePrefixFlags(open.acceptedAnswers)
+  const extras: string[] = []
+  if (flags.stereo) extras.push(quizStrings.instructionNameStereo)
+  if (flags.anomer) extras.push(quizStrings.instructionNameAnomer)
+  return extras.length === 0 ? base : `${base} ${extras.join(" ")}`
 }
 
 /**
@@ -638,9 +652,7 @@ function QuestionScreen({
 
       {mode === "hard" ? (
         <div className="space-y-2">
-          <p className="text-center text-sm text-muted-foreground">
-            {answerInstruction(question.type)}
-          </p>
+          <p className="text-center text-sm text-muted-foreground">{answerInstruction(question)}</p>
           <OpenAnswerForm
             key={index}
             answered={answered}

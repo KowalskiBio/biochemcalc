@@ -472,6 +472,30 @@ export function normalizeQuizAnswer(input: string): string {
     .replace(/[\s\p{Pd}−]+/gu, "")
 }
 
+const STEREO_PREFIX_RE = /(?:^|-)[LD](?:-|$)/
+const ANOMER_PREFIX_RE = /(?:^|-)[αβ](?:-|$)/
+
+export interface OpenAnswerNamePrefixFlags {
+  /** Some accepted answer carries an L-/D- descriptor. */
+  stereo: boolean
+  /** Some accepted answer carries an α/β character. */
+  anomer: boolean
+}
+
+/**
+ * Which prefixes a free-text name answer should spell out, derived from the raw
+ * accepted answers (canonical name first, then aliases). Any accepted form
+ * carrying an L-/D- descriptor or an α/β character raises the flag, so the UI
+ * can extend the generic name instruction with what `normalizeQuizAnswer`
+ * actually compares: dashes and case are ignored, α/β count as a/b.
+ */
+export function openAnswerNamePrefixFlags(acceptedAnswers: string[]): OpenAnswerNamePrefixFlags {
+  return {
+    stereo: acceptedAnswers.some((answer) => STEREO_PREFIX_RE.test(answer)),
+    anomer: acceptedAnswers.some((answer) => ANOMER_PREFIX_RE.test(answer)),
+  }
+}
+
 /**
  * The accepted free-text answer for a hard-mode question. Name answers accept
  * the molecule's name plus any aliases; letter answers accept the letter.

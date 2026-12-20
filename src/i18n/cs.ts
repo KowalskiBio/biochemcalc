@@ -858,6 +858,8 @@ export const cs = {
       } as Record<string, string>,
       instructionLetter: "Odpovězte zkratkou (např. Ala, Gly, Tyr).",
       instructionName: "Odpovězte názvem (např. Alanin).",
+      instructionNameStereo: "Uveďte také L-/D-.",
+      instructionNameAnomer: "Znak α/β zapište jako a/b.",
       noTypesHint: "Vyberte alespoň jeden typ otázky.",
       noHardTypesHint: "Tato kategorie nemá žádné typy otázek pro těžkou obtížnost.",
       start: "Začít procvičovat",

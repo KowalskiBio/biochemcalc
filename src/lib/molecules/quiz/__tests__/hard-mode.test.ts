@@ -8,6 +8,7 @@ import {
   HARD_MODE_QUIZ_TYPES,
   isOpenAnswerCorrect,
   normalizeQuizAnswer,
+  openAnswerNamePrefixFlags,
   type QuizQuestion,
   type QuizQuestionType,
 } from "@/lib/molecules/quiz/question-generator"
@@ -403,6 +404,40 @@ describe("normalizeQuizAnswer", () => {
   it("is idempotent", () => {
     const once = normalizeQuizAnswer(" Α – D – GLUKÓZA ")
     expect(normalizeQuizAnswer(once)).toBe(once)
+  })
+})
+
+describe("openAnswerNamePrefixFlags", () => {
+  it("raises both flags for a canonical sugar name", () => {
+    expect(openAnswerNamePrefixFlags(["α-D-glukóza"])).toEqual({ stereo: true, anomer: true })
+  })
+
+  it("sees prefixes after other name parts, like 2-deoxy-β-D-ribóza", () => {
+    expect(openAnswerNamePrefixFlags(["2-deoxy-β-D-ribóza"])).toEqual({
+      stereo: true,
+      anomer: true,
+    })
+  })
+
+  it("flags stereo alone when no answer carries α/β", () => {
+    expect(openAnswerNamePrefixFlags(["D-fruktóza", "fruktoza"])).toEqual({
+      stereo: true,
+      anomer: false,
+    })
+  })
+
+  it("flags neither for plain names", () => {
+    expect(openAnswerNamePrefixFlags(["alanin", "Ala"])).toEqual({
+      stereo: false,
+      anomer: false,
+    })
+  })
+
+  it("ignores L/D letters that are not dash-separated descriptors", () => {
+    expect(openAnswerNamePrefixFlags(["lysin", "DALA"])).toEqual({
+      stereo: false,
+      anomer: false,
+    })
   })
 })
 
