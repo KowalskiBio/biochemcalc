@@ -2,6 +2,11 @@ import { AlertTriangle, ArrowLeft } from "lucide-react"
 import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { Link, useLocation, useNavigate, useParams } from "react-router-dom"
 
+import {
+  QuizOptionGrid,
+  STRUCTURE_OPTION_BUTTON_CLASS,
+  StructureOption,
+} from "@/components/biomolecules/quiz-option-layout"
 import { Button } from "@/components/ui/button"
 import { RichText } from "@/components/ui/rich-text"
 import { StructureView } from "@/components/ui/structure-view"
@@ -176,21 +181,12 @@ function OptionButton({
         "flex min-h-[44px] min-w-0 items-center justify-center rounded-[4px] border bg-card p-2 sm:p-3",
         "transition-colors duration-150",
         FOCUS_RING_CLASS,
+        option.display === "structure" && STRUCTURE_OPTION_BUTTON_CLASS,
         stateClass,
       )}
     >
       {option.display === "structure" ? (
-        <div aria-hidden="true">
-          <StructureView
-            smiles={option.smiles ?? ""}
-            projection={option.projection}
-            haworth={option.haworth ?? true}
-            fischer={option.fischer ?? true}
-            orientationDeg={option.orientationDeg}
-            size={150}
-            monochrome={monochrome}
-          />
-        </div>
+        <StructureOption option={option} monochrome={monochrome} />
       ) : (
         <span
           className={
@@ -557,12 +553,19 @@ export function BiomoleculesTestRunPage() {
 
   const currentVerdict = decided(runState.index)
   const answeredSoFar = runState.selections.filter((selection) => selection !== null).length
+  const hasStructureOptions = question.options.some((option) => option.display === "structure")
+  const readingWidth = hasStructureOptions ? "mx-auto w-full max-w-2xl" : undefined
 
   return (
-    <div className="mx-auto w-full max-w-2xl space-y-6">
+    <div
+      className={cn("mx-auto w-full space-y-6", hasStructureOptions ? "max-w-5xl" : "max-w-2xl")}
+    >
       <Link
         to="/biomolekuly/test"
-        className="-my-2 inline-flex min-h-[44px] items-center gap-1.5 rounded-[4px] py-2 text-sm text-muted-foreground transition-colors duration-150 hover:text-foreground"
+        className={cn(
+          "-my-2 inline-flex min-h-[44px] items-center gap-1.5 rounded-[4px] py-2 text-sm text-muted-foreground transition-colors duration-150 hover:text-foreground",
+          hasStructureOptions && "flex w-full max-w-2xl mx-auto",
+        )}
       >
         <ArrowLeft className="size-4" strokeWidth={1.75} />
         {testyStrings.backToHub}
@@ -571,7 +574,12 @@ export function BiomoleculesTestRunPage() {
       {/* Pinned while the student works down the test – under the phone's
           top bar (62px), at the very top on wider screens – so the clock,
           progress and submit button never scroll away. */}
-      <div className="sticky top-[62px] z-20 flex items-center gap-3 rounded-[4px] border bg-background/95 px-3 py-2 backdrop-blur md:top-2">
+      <div
+        className={cn(
+          "sticky top-[62px] z-20 flex items-center gap-3 rounded-[4px] border bg-background/95 px-3 py-2 backdrop-blur md:top-2",
+          readingWidth,
+        )}
+      >
         <div className="min-w-0 flex-1">
           {remainingMs !== null && remainingMs > 0 && !submittedRef.current && (
             <p
@@ -600,7 +608,7 @@ export function BiomoleculesTestRunPage() {
         </Button>
       </div>
 
-      <div className="rounded-[4px] border bg-card p-3">
+      <div className={cn("rounded-[4px] border bg-card p-3", readingWidth)}>
         <div className="flex items-center justify-between gap-3">
           <div className="min-w-0">
             <p className="truncate text-base font-semibold tracking-tight">{test.title}</p>
@@ -613,7 +621,12 @@ export function BiomoleculesTestRunPage() {
       </div>
 
       {submitError !== null && (
-        <div className="rounded-[4px] border border-destructive/50 bg-destructive/5 p-3">
+        <div
+          className={cn(
+            "rounded-[4px] border border-destructive/50 bg-destructive/5 p-3",
+            readingWidth,
+          )}
+        >
           <p className="flex items-center gap-2 text-sm text-destructive">
             <AlertTriangle className="size-4" />
             {submitError}
@@ -633,23 +646,14 @@ export function BiomoleculesTestRunPage() {
         </div>
       )}
 
-      <div className="space-y-2 py-2 text-center">
+      <div className={cn("space-y-2 py-2 text-center", readingWidth)}>
         <p className="font-mono text-[10px] uppercase tracking-wider text-muted-foreground">
           {quizStrings.types[question.type]}
         </p>
         <PromptView prompt={question.prompt} monochrome={test.monochrome} />
       </div>
 
-      <div
-        className={cn(
-          "grid gap-3 sm:grid-cols-2",
-          // Structures sit two per row even on a phone: four stacked drawings
-          // would mean scrolling past every option.
-          question.options.some((option) => option.display === "structure")
-            ? "grid-cols-2"
-            : "grid-cols-1",
-        )}
-      >
+      <QuizOptionGrid structures={hasStructureOptions}>
         {question.options.map((option, i) => (
           <OptionButton
             key={option.key}
@@ -662,10 +666,13 @@ export function BiomoleculesTestRunPage() {
             onSelect={() => select(option.key)}
           />
         ))}
-      </div>
+      </QuizOptionGrid>
 
       {currentVerdict !== undefined && (
-        <div className="flex items-center justify-between gap-4" aria-live="polite">
+        <div
+          className={cn("flex items-center justify-between gap-4", readingWidth)}
+          aria-live="polite"
+        >
           <p className="text-sm font-medium text-muted-foreground">{testyStrings.answerSaved}</p>
           {runState.index < total - 1 ? (
             <Button onClick={advance}>{quizStrings.nextQuestion}</Button>
