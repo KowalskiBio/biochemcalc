@@ -50,6 +50,8 @@ const BROKEN_CHLOROPHYLL =
 const CHOLESTEROL =
   "C[C@H](CCCC(C)C)[C@H]1CC[C@@H]2[C@@]1(CC[C@H]3[C@H]2CC=C4[C@@]3(CC[C@@H](C4)O)C)C"
 const CHLOROPHYLL_PUBCHEM = String.raw`CCC1=C(C2=NC1=CC3=C(C4=C([N-]3)C(=C5[C@H]([C@@H](C(=N5)C=C6C(=C(C(=C2)[N-]6)C=C)C)C)CCC(=O)OC/C=C(\C)/CCC[C@H](C)CCC[C@H](C)CCCC(C)C)[C@H](C4=O)C(=O)OC)C)C.[Mg+2]`
+// PubChem CID 135398712, the depiction with the fused-ring hydroxyl.
+const PHEOPHYTIN = String.raw`CCC1=C(C2=NC1=CC3=C(C4=C([C@@H](C(=C5[C@H]([C@@H](C(=CC6=NC(=C2)C(=C6C)C=C)N5)C)CCC(=O)OC/C=C(\C)/CCC[C@H](C)CCC[C@H](C)CCCC(C)C)C4=N3)C(=O)OC)O)C)C`
 
 function render(
   smiles: string,
@@ -449,6 +451,30 @@ describe("renderStructure", () => {
     expect(bondGeometry(rotated.svg)).not.toEqual(bondGeometry(base.svg))
     expect(graphCounts(rotated.svg)).toEqual(graphCounts(base.svg))
   })
+
+  it.each([false, true])(
+    "keeps pheophytin's double bonds parallel when rotated (natural: %s)",
+    (natural) => {
+      const base = render(PHEOPHYTIN, { natural })
+      const rotated = render(PHEOPHYTIN, { natural, orientationDeg: 57 })
+      expect(bondGeometry(rotated.svg)).not.toEqual(bondGeometry(base.svg))
+      expect(graphCounts(rotated.svg)).toEqual(graphCounts(base.svg))
+
+      // These macrocycle bonds were serialized as stereo-unknown by V2000,
+      // turning the library's parallel strokes into crossed ones in quizzes.
+      for (const bond of [6, 13, 17, 21]) {
+        const strokes = [...rotated.svg.querySelectorAll(`path.bond-${bond}`)]
+        expect(strokes, `bond ${bond}`).toHaveLength(2)
+        const [a, b] = strokes.map((stroke) => {
+          const [x1, y1, x2, y2] = numericCoordinates(stroke.getAttribute("d") ?? "")
+          const length = Math.hypot(x2 - x1, y2 - y1)
+          return { x: (x2 - x1) / length, y: (y2 - y1) / length }
+        })
+        expect(Math.abs(a.x * b.y - a.y * b.x), `bond ${bond}`).toBeLessThan(0.06)
+      }
+      expectInsideCanvas(rotated.svg)
+    },
+  )
 
   it("mirrors a skeletal depiction", () => {
     const base = render(ALANINE)
