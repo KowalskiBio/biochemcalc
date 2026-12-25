@@ -13,14 +13,7 @@ export type QuizQuestionType =
 
 /** The curated amino-acid characteristic predicates (aminokyseliny). */
 export type AminoAcidCharacteristicPredicate =
-  | "nonpolar"
-  | "polar"
-  | "aromatic"
-  | "acidic"
-  | "basic"
-  | "essential"
-  | "achiral"
-  | "sulfur"
+  "nonpolar" | "polar" | "aromatic" | "acidic" | "basic" | "essential" | "achiral" | "sulfur"
 
 /**
  * A characteristic question's predicate id. Amino acids use their curated

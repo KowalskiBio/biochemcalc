@@ -349,13 +349,7 @@ interface ParenthesizedNode {
 }
 
 type AstNode =
-  | NumberNode
-  | IdentifierNode
-  | BinaryNode
-  | UnaryNode
-  | FunctionNode
-  | UnitNode
-  | ParenthesizedNode
+  NumberNode | IdentifierNode | BinaryNode | UnaryNode | FunctionNode | UnitNode | ParenthesizedNode
 
 // ---------------------------------------------------------------------------
 // Parser (recursive descent)
