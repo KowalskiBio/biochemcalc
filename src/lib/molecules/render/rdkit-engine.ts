@@ -11,6 +11,7 @@
 import initRDKitModule from "@rdkit/rdkit"
 import wasmUrl from "@rdkit/rdkit/RDKit_minimal.wasm?url"
 import { transformPoints } from "@/lib/molecules/orientation"
+import { FALLBACK_ATOM_COLOUR_PALETTE } from "@/lib/molecules/render/atom-palette"
 
 export interface Mol {
   is_valid(): boolean
@@ -30,6 +31,18 @@ export interface Mol {
 export interface MolList {
   append(mol: Mol): number
   delete(): void
+}
+
+/**
+ * Serialise draw details with the atom palette merged in. RDKit honours
+ * `atomColourPalette` (atomic-number keys) on `get_svg_with_highlights`; the
+ * fallback palette paints every element without its own accent (metals, Se,
+ * halogens, boron, …) with the sentinel colour atom-palette.ts remaps to the
+ * app's fallback grey. Every RDKit draw site must route its details through
+ * this so accent-less atoms are coloured uniformly.
+ */
+export function drawDetailsJson(details: Record<string, unknown>): string {
+  return JSON.stringify({ ...details, atomColourPalette: FALLBACK_ATOM_COLOUR_PALETTE })
 }
 
 export interface RdkitModule {
@@ -285,7 +298,7 @@ export function renderMoleculeSvg(smiles: string, opts: RenderMoleculeOptions): 
       height: opts.height,
     }
     if (opts.fixedBondLength) details.fixedBondLength = opts.fixedBondLength
-    return mol.get_svg_with_highlights(JSON.stringify(details))
+    return mol.get_svg_with_highlights(drawDetailsJson(details))
   } finally {
     mol.delete()
   }
@@ -354,7 +367,7 @@ export function drawWithNaturalSize(mol: Mol, options: NaturalDrawOptions = {}):
     // RDKit's drawing option uses the opposite sign from our y-up transform.
     details.rotate = -orientationDeg
   }
-  return mol.get_svg_with_highlights(JSON.stringify(details))
+  return mol.get_svg_with_highlights(drawDetailsJson(details))
 }
 
 function coordinateBounds(atoms: MolAtomSnapshot[]): { width: number; height: number } | null {
@@ -374,7 +387,7 @@ function coordinateBounds(atoms: MolAtomSnapshot[]): { width: number; height: nu
   return { width: maxX - minX, height: maxY - minY }
 }
 
-function medianBondLength(snapshot: Pick<MolGraphSnapshot, "atoms" | "bonds">): number {
+export function medianBondLength(snapshot: Pick<MolGraphSnapshot, "atoms" | "bonds">): number {
   const lengths: number[] = []
   for (const bond of snapshot.bonds) {
     const begin = snapshot.atoms[bond.beginIdx]?.pos

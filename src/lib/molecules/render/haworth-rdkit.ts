@@ -28,6 +28,7 @@ import {
 } from "@/lib/molecules/render/haworth-layout"
 import { snapshotFromPreprocessor } from "@/lib/molecules/render/pipeline-snapshot"
 import {
+  drawDetailsJson,
   drawWithNaturalSize,
   getMolBlock,
   type Mol,
@@ -278,16 +279,15 @@ export function prepareStructureRender(
               wedgeBonds: true,
               orientationDeg: opts.orientationDeg,
             })
-          : opts.orientationDeg === 0
-            ? mol.get_svg(opts.width, opts.height)
-            : mol.get_svg_with_highlights(
-                JSON.stringify({
-                  width: opts.width,
-                  height: opts.height,
-                  wedgeBonds: true,
-                  rotate: -opts.orientationDeg,
-                }),
-              ),
+          : mol.get_svg_with_highlights(
+              drawDetailsJson({
+                width: opts.width,
+                height: opts.height,
+                ...(opts.orientationDeg === 0
+                  ? {}
+                  : { wedgeBonds: true, rotate: -opts.orientationDeg }),
+              }),
+            ),
         molblock: getMolBlock(mol),
       }
     }
@@ -513,7 +513,7 @@ function writeMolblockBondStereo(molblock: string, updates: Map<number, number>)
  * each disagreeing centre; RDKit reports only the original CIP codes for a
  * wedge-free drawing, so this keeps the round-tripped chemistry faithful.
  */
-function restoreStereochemistry(molblock: string, desired: Map<number, string>): string {
+export function restoreStereochemistry(molblock: string, desired: Map<number, string>): string {
   if (desired.size === 0) {
     return molblock
   }
@@ -557,7 +557,7 @@ function drawMol(mol: Mol, opts: ResolvedOptions, wedgeBonds: boolean): string {
     height: opts.height,
     wedgeBonds,
   }
-  return mol.get_svg_with_highlights(JSON.stringify(details))
+  return mol.get_svg_with_highlights(drawDetailsJson(details))
 }
 
 /**

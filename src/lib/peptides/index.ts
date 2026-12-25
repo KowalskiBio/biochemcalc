@@ -2,6 +2,7 @@
 // canonical N-left orientation and one-letter answer semantics.
 
 export { expectedChainLetters, isChainCorrect, normalizeChainInput } from "@/lib/peptides/answer"
+export { bendPeptideBackbone, type PeptideBackboneLayout } from "@/lib/peptides/backbone"
 export { generatePeptide } from "@/lib/peptides/generate"
 export { nLeftOrientationDeg } from "@/lib/peptides/geometry"
 export {

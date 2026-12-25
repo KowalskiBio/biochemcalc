@@ -2,7 +2,6 @@ import { AlertTriangle, ArrowLeft } from "lucide-react"
 import { useCallback, useEffect, useRef, useState } from "react"
 import { Link, useLocation, useNavigate, useParams } from "react-router-dom"
 
-import { PeptideExportMenu } from "@/components/peptidovka/peptide-export-menu"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { StructureView } from "@/components/ui/structure-view"
@@ -19,8 +18,10 @@ import {
   chainFingerprints,
   generatePeptidovkaTestRun,
   isPeptideAnswerCorrect,
+  type PeptideBackbone,
+  peptideBackboneForRender,
 } from "@/lib/peptides/test"
-import { autoSubmitMarginMs, formatCountdown, remainingTimeMs } from "@/lib/test-clock"
+import { autoSubmitMarginMs, formatCountdown, peptidovkaTestCutoff } from "@/lib/test-clock"
 import { cn } from "@/lib/utils"
 import { useBiomoleculeDataLoaded, useBiomoleculeDataStore } from "@/stores/biomolecule-data-store"
 
@@ -130,6 +131,9 @@ export function PeptidovkaTestRunPage() {
   const test = view?.test ?? null
   const attempt = view?.attempt ?? null
   const offsetMs = view?.clockOffsetMs ?? 0
+  const cutoff = test === null ? null : peptidovkaTestCutoff(test.availableTo, attempt?.deadlineAt)
+  const deadlineMs = cutoff?.deadlineMs
+  const isPersonalCutoff = cutoff?.isPersonal ?? false
 
   // Submitted attempts belong to the result route.
   useEffect(() => {
@@ -145,6 +149,7 @@ export function PeptidovkaTestRunPage() {
   const [prepared, setPrepared] = useState<{
     chains: string[]
     structures: { smiles: string; nIndex: number }[]
+    peptideBackbones: PeptideBackbone[]
     initial: RunState
     materialChanged: boolean
   } | null>(null)
@@ -160,6 +165,7 @@ export function PeptidovkaTestRunPage() {
       setPrepared({
         chains: [],
         structures: [],
+        peptideBackbones: [],
         initial: { index: 0, typed: [], verdicts: [] },
         materialChanged: true,
       })
@@ -175,6 +181,7 @@ export function PeptidovkaTestRunPage() {
         setPrepared({
           chains: run.chains,
           structures: run.structures,
+          peptideBackbones: run.peptideBackbones,
           initial: { index: 0, typed: [], verdicts: [] },
           materialChanged: true,
         })
@@ -184,6 +191,7 @@ export function PeptidovkaTestRunPage() {
       setPrepared({
         chains: run.chains,
         structures: run.structures,
+        peptideBackbones: run.peptideBackbones,
         initial: {
           index,
           typed: stored.typed.slice(0, run.chains.length),
@@ -196,6 +204,7 @@ export function PeptidovkaTestRunPage() {
     setPrepared({
       chains: run.chains,
       structures: run.structures,
+      peptideBackbones: run.peptideBackbones,
       initial: {
         index: 0,
         typed: run.chains.map(() => null),
@@ -218,10 +227,14 @@ export function PeptidovkaTestRunPage() {
   const [deadlineHit, setDeadlineHit] = useState(false)
   const submittedRef = useRef(false)
   const autoFailedRef = useRef(false)
+  const acceptingAnswers = useCallback(
+    () => !submittedRef.current && (deadlineMs === undefined || Date.now() + offsetMs < deadlineMs),
+    [deadlineMs, offsetMs],
+  )
 
   const answer = useCallback(
     (value: string) => {
-      if (runState === null || submittedRef.current) return
+      if (runState === null || !acceptingAnswers()) return
       const index = runState.index
       if (runState.typed[index] !== null) return // decided already
       const chain = prepared?.chains[index]
@@ -239,16 +252,16 @@ export function PeptidovkaTestRunPage() {
       if (attempt !== null)
         saveStoredProgress(attempt.attemptId, { chains: prepared?.chains ?? [] }, next)
     },
-    [runState, prepared, attempt],
+    [runState, prepared, attempt, acceptingAnswers],
   )
 
   const advance = useCallback(() => {
-    if (runState === null || submittedRef.current) return
+    if (runState === null || !acceptingAnswers()) return
     const next: RunState = { ...runState, index: runState.index + 1 }
     setState(next)
     if (attempt !== null)
       saveStoredProgress(attempt.attemptId, { chains: prepared?.chains ?? [] }, next)
-  }, [runState, prepared, attempt])
+  }, [runState, prepared, attempt, acceptingAnswers])
 
   const submit = useCallback(
     async (auto: boolean) => {
@@ -294,6 +307,7 @@ export function PeptidovkaTestRunPage() {
             review: {
               chains: prepared.chains,
               structures: prepared.structures,
+              peptideBackbones: prepared.peptideBackbones,
               typed: runStateRef.current?.typed ?? [],
               verdicts,
             },
@@ -316,14 +330,21 @@ export function PeptidovkaTestRunPage() {
   const submitRef = useRef(submit)
   submitRef.current = submit
 
-  // Deadline clock: auto-submit fires 30 s before the server's cutoff; a
-  // failed auto-submit never hammers the server again (manual retry stays).
+  // Use the time budget in full. Only the availability-window cutoff keeps
+  // the existing early-submit margin. After an auto-submit failure offer manual retry.
   const [remainingMs, setRemainingMs] = useState<number | null>(null)
   useEffect(() => {
-    if (test === null || attempt === null) return
-    if (attempt.submittedAt !== null) return
-    const timeLeft = () => remainingTimeMs(test.availableTo, offsetMs, Date.now())
-    const margin = autoSubmitMarginMs(timeLeft())
+    if (
+      deadlineMs === undefined ||
+      attempt === null ||
+      attempt.submittedAt !== null ||
+      prepared === null ||
+      prepared.materialChanged
+    ) {
+      return
+    }
+    const timeLeft = () => deadlineMs - (offsetMs + Date.now())
+    const margin = isPersonalCutoff ? 0 : autoSubmitMarginMs(timeLeft())
     const tick = () => {
       const left = timeLeft()
       setRemainingMs(left)
@@ -337,11 +358,13 @@ export function PeptidovkaTestRunPage() {
       if (document.visibilityState === "visible") tick()
     }
     document.addEventListener("visibilitychange", onVisibility)
+    window.addEventListener("focus", tick)
     return () => {
       window.clearInterval(interval)
       document.removeEventListener("visibilitychange", onVisibility)
+      window.removeEventListener("focus", tick)
     }
-  }, [test, attempt, offsetMs])
+  }, [deadlineMs, isPersonalCutoff, attempt, offsetMs, prepared])
 
   if (!loaded || view === null) {
     if (fetchFailed) {
@@ -391,6 +414,7 @@ export function PeptidovkaTestRunPage() {
 
   const index = runState?.index ?? 0
   const structure = prepared?.structures[index]
+  const peptideBackbone = peptideBackboneForRender(prepared?.peptideBackbones[index])
   const chain = prepared?.chains[index]
   const typed = runState?.typed[index] ?? null
   const verdict = runState?.verdicts[index]
@@ -458,7 +482,9 @@ export function PeptidovkaTestRunPage() {
             </p>
           </div>
         </div>
-        <p className="mt-1 text-xs text-muted-foreground">{testyStrings.autoSubmitNotice}</p>
+        <p className="mt-1 text-xs text-muted-foreground">
+          {isPersonalCutoff ? testyStrings.personalAutoSubmitNotice : testyStrings.autoSubmitNotice}
+        </p>
       </div>
 
       {submitError !== null && (
@@ -491,6 +517,7 @@ export function PeptidovkaTestRunPage() {
             smiles={structure.smiles}
             orientationDeg={nLeftDeg(structure.smiles, structure.nIndex)}
             monochrome={test.monochrome}
+            peptideBackbone={peptideBackbone}
             size={240}
             grow
             maxWidth={640}
@@ -498,18 +525,10 @@ export function PeptidovkaTestRunPage() {
             className="max-w-full !h-auto [&>svg]:h-auto [&>svg]:max-w-full"
           />
         </div>
-        <div className="flex justify-center pt-1">
-          <PeptideExportMenu
-            smiles={structure.smiles}
-            orientationDeg={nLeftDeg(structure.smiles, structure.nIndex)}
-            monochrome={test.monochrome}
-            fileName={`peptid-${index + 1}`}
-          />
-        </div>
       </div>
 
       {verdict === undefined ? (
-        <PeptideAnswerForm key={index} onSubmit={(value) => answer(value)} />
+        <PeptideAnswerForm key={index} disabled={submitting || deadlineHit} onSubmit={answer} />
       ) : (
         <div className="space-y-3" aria-live="polite">
           <div className="flex items-center justify-center gap-3">
@@ -525,7 +544,9 @@ export function PeptidovkaTestRunPage() {
 
           <div className="flex justify-center">
             {index < total - 1 ? (
-              <Button onClick={advance}>{testyStrings.nextPeptide}</Button>
+              <Button onClick={advance} disabled={submitting || deadlineHit}>
+                {testyStrings.nextPeptide}
+              </Button>
             ) : (
               <Button onClick={() => void submitRef.current(false)} disabled={submitting}>
                 {submitting ? testyStrings.submitting : testyStrings.submit}
@@ -538,9 +559,15 @@ export function PeptidovkaTestRunPage() {
   )
 }
 
-function PeptideAnswerForm({ onSubmit }: { onSubmit: (value: string) => void }) {
+function PeptideAnswerForm({
+  disabled,
+  onSubmit,
+}: {
+  disabled: boolean
+  onSubmit: (value: string) => void
+}) {
   const [value, setValue] = useState("")
-  const canSubmit = value.trim() !== ""
+  const canSubmit = !disabled && value.trim() !== ""
 
   return (
     <div className="space-y-2">
@@ -559,6 +586,7 @@ function PeptideAnswerForm({ onSubmit }: { onSubmit: (value: string) => void }) 
           autoComplete="off"
           spellCheck={false}
           autoFocus
+          disabled={disabled}
           className="max-w-xs text-center font-mono uppercase tracking-[0.2em]"
         />
         <Button onClick={() => onSubmit(value)} disabled={!canSubmit}>

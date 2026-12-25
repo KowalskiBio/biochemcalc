@@ -51,6 +51,11 @@ export const RESIDUES: Readonly<Record<string, ResidueFragment>> = {
 /** Seed slugs the template cannot express (ring-fused secondary amine). */
 export const CYCLIC_RESIDUE_SLUGS = new Set(["pro"])
 
+/** Standard residues are on by default; U and O are opt-in. Saved weights override this. */
+export function defaultPeptidovkaWeight(slug: string): number {
+  return slug === "sec" || slug === "pyl" ? 0 : 1
+}
+
 /** Slug exists among the canonical residue templates. */
 export function isKnownResidueSlug(slug: string): boolean {
   return RESIDUES[slug] !== undefined || CYCLIC_RESIDUE_SLUGS.has(slug)

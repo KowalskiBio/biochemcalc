@@ -447,14 +447,16 @@ function buildQuestion(
 /**
  * Normalize a free-text quiz answer for tolerant comparison. Besides case,
  * diacritics and rich-text script markup, chemical names ignore whitespace
- * and dashes. Alpha/beta symbols, spelled-out names and their one-letter
- * forms share one canonical prefix, and the Czech sugar suffixes `-óza` /
- * `-osa` compare equal. Spelled Greek names are token-aware so unrelated
- * names such as "betain" are never rewritten.
+ * and dashes. Greek letters, their spelled-out names and Czech spellings
+ * share one canonical letter (α/alfa→a, β/beta→b, γ/gama→g, δ→d, ε→e,
+ * ω/omega→o), and the Czech sugar suffixes `-óza` / `-osa` compare equal.
+ * Spelled names are token-aware so unrelated names such as "betain" are
+ * never rewritten.
  *
- * "α-D-glukóza", "a D glukoza" and "alpha-D-glukosa" therefore compare
- * equal, while alpha and beta remain distinct. As requested, dash removal
- * also applies to charge markup in teacher-authored names.
+ * "α-D-glukóza", "a D glukoza", "alfa-D-glukosa" and "gamma-D-glukosa"
+ * therefore compare equal, while alpha and beta remain distinct. As
+ * requested, dash removal also applies to charge markup in teacher-authored
+ * names.
  */
 export function normalizeQuizAnswer(input: string): string {
   return stripRichMarkup(input)
@@ -464,12 +466,50 @@ export function normalizeQuizAnswer(input: string): string {
     .trim()
     .replace(/α/g, "a")
     .replace(/β/g, "b")
+    .replace(/γ/g, "g")
+    .replace(/δ/g, "d")
+    .replace(/ε/g, "e")
+    .replace(/ω/g, "o")
     .replace(/\balpha\b/g, "a")
     .replace(/\bbeta\b/g, "b")
+    .replace(/\bgamma\b/g, "g")
+    .replace(/\bdelta\b/g, "d")
+    .replace(/\bepsilon\b/g, "e")
+    .replace(/\bomega\b/g, "o")
+    .replace(/\balfa\b/g, "a")
+    .replace(/\bgama\b/g, "g")
     .replace(/^alpha(?=[dl])/, "a")
     .replace(/^beta(?=[dl])/, "b")
+    .replace(/^gamma(?=[a-z])/, "g")
+    .replace(/^gama(?=[a-z])/, "g")
     .replace(/oza\b/g, "osa")
     .replace(/[\s\p{Pd}−]+/gu, "")
+}
+
+const STEREO_PREFIX_RE = /(?:^|[\s-])[LD](?:-|$)/
+const GREEK_PREFIX_RE = /(?:^|[\s-])[αβγδεω](?:-|$)/
+
+export interface OpenAnswerNamePrefixFlags {
+  /** Some accepted answer carries an L-/D- descriptor. */
+  stereo: boolean
+  /** Some accepted answer carries a Greek letter (α β γ δ ε ω). */
+  greek: boolean
+}
+
+/**
+ * Which prefixes a free-text name answer should spell out, derived from the raw
+ * accepted answers (canonical name first, then aliases). Any accepted form
+ * carrying an L-/D- descriptor or a Greek letter raises the flag, so the UI can
+ * extend the generic name instruction with what `normalizeQuizAnswer` actually
+ * compares: dashes, spaces and case are ignored, Greek letters count as their
+ * Latin keys (α→a, β→b, γ→g, δ→d, ε→e, ω→o). The hint stays letter-agnostic,
+ * so it never reveals which Greek letter the expected name contains.
+ */
+export function openAnswerNamePrefixFlags(acceptedAnswers: string[]): OpenAnswerNamePrefixFlags {
+  return {
+    stereo: acceptedAnswers.some((answer) => STEREO_PREFIX_RE.test(answer)),
+    greek: acceptedAnswers.some((answer) => GREEK_PREFIX_RE.test(answer)),
+  }
 }
 
 /**

@@ -28,6 +28,7 @@ import {
   getCategoryQuizConfig,
   isOpenAnswerCorrect,
   normalizeQuizAnswer,
+  openAnswerNamePrefixFlags,
   type QuizMode,
   type QuizMolecule,
   type QuizOption,
@@ -121,11 +122,22 @@ function TaskLabel({ children }: { children: string }) {
   return <div className="text-base font-semibold text-foreground">{children}</div>
 }
 
-/** What the typed answer should look like – shared wording with procvičování. */
-function answerInstruction(type: QuizQuestionType): string {
-  return type === "nameToLetter" || type === "structureToLetter"
-    ? quizStrings.instructionLetter
-    : quizStrings.instructionName
+/** What the typed answer should look like – shared wording with procvičování.
+ * Name answers add what the expected name itself carries (L-/D-, α/β as a/b). */
+function answerInstruction(question: QuizQuestion): string {
+  const base =
+    question.type === "nameToLetter" || question.type === "structureToLetter"
+      ? quizStrings.instructionLetter
+      : quizStrings.instructionName
+  const open = question.openAnswer
+  if (open === undefined || open.kind !== "name") {
+    return base
+  }
+  const flags = openAnswerNamePrefixFlags(open.acceptedAnswers)
+  const extras: string[] = []
+  if (flags.stereo) extras.push(quizStrings.instructionNameStereo)
+  if (flags.greek) extras.push(quizStrings.instructionNameGreek)
+  return extras.length === 0 ? base : `${base} ${extras.join(" ")}`
 }
 
 function PromptView({ prompt, monochrome }: { prompt: QuizPrompt; monochrome: boolean }) {
@@ -642,9 +654,7 @@ export function BiomoleculesStreakPage({ kind }: { kind: BiomoleculeStreakKind }
 
       {master ? (
         <div className="relative space-y-2">
-          <p className="text-center text-sm text-muted-foreground">
-            {answerInstruction(question.type)}
-          </p>
+          <p className="text-center text-sm text-muted-foreground">{answerInstruction(question)}</p>
           <OpenAnswerForm
             key={`${runId}-${questionNumber}`}
             answered={failed}

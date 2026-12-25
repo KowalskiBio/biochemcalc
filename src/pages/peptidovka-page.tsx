@@ -2,7 +2,6 @@ import { ArrowLeft, RotateCcw, Timer, Trophy } from "lucide-react"
 import { useCallback, useEffect, useRef, useState } from "react"
 import { Link } from "react-router-dom"
 
-import { PeptideExportMenu } from "@/components/peptidovka/peptide-export-menu"
 import { Button } from "@/components/ui/button"
 import { Card, CardContent } from "@/components/ui/card"
 import { Input } from "@/components/ui/input"
@@ -60,7 +59,7 @@ function MicroLabel({ children }: { children: string }) {
 
 /** One served peptide plus the moment its round clock runs out. */
 interface Round extends PeptideDraw {
-  deadlineMs: number
+  deadlineMs?: number
 }
 
 interface Run {
@@ -165,7 +164,11 @@ export function PeptidovkaRunPage({ mode }: { mode: PeptidovkaMode }) {
     (startedAtMs: number): Round | null => {
       const peptide = draw()
       if (peptide === null) return null
-      return { ...peptide, deadlineMs: startedAtMs + peptide.timeLimitSeconds * 1000 }
+      return {
+        ...peptide,
+        deadlineMs:
+          peptide.timeLimitSeconds > 0 ? startedAtMs + peptide.timeLimitSeconds * 1000 : undefined,
+      }
     },
     [draw],
   )
@@ -360,24 +363,28 @@ export function PeptidovkaRunPage({ mode }: { mode: PeptidovkaMode }) {
             {peptidovkaStrings.pointsSoFar.replace("{points}", String(run.points))}
           </p>
         </div>
-        <div className="text-right">
-          <p className="font-mono text-[10px] uppercase tracking-[0.18em] text-muted-foreground flex items-center gap-1 justify-end">
-            <Timer className="size-3" />
-            {cs.test.timeRemaining}
-          </p>
-          <p className={cn("text-lg font-semibold tabular-nums", lowTime && "text-destructive")}>
-            {formatMinutesSeconds(displayRemaining ?? 0)}
-          </p>
-        </div>
+        {round.deadlineMs !== undefined && (
+          <div className="text-right">
+            <p className="font-mono text-[10px] uppercase tracking-[0.18em] text-muted-foreground flex items-center gap-1 justify-end">
+              <Timer className="size-3" />
+              {cs.test.timeRemaining}
+            </p>
+            <p className={cn("text-lg font-semibold tabular-nums", lowTime && "text-destructive")}>
+              {formatMinutesSeconds(displayRemaining ?? 0)}
+            </p>
+          </div>
+        )}
       </div>
 
       {/* The round clock as one hairline bar – the same instrument readout
           at a glance, red under the last five seconds, frozen at failure. */}
-      <Progress
-        value={100 * remainingFraction}
-        aria-label={cs.test.timeRemaining}
-        className={cn("h-1.5", lowTime && "bg-destructive/20 [&>div]:bg-destructive")}
-      />
+      {round.deadlineMs !== undefined && (
+        <Progress
+          value={100 * remainingFraction}
+          aria-label={cs.test.timeRemaining}
+          className={cn("h-1.5", lowTime && "bg-destructive/20 [&>div]:bg-destructive")}
+        />
+      )}
 
       <div className="space-y-2 py-2 text-center">
         <MicroLabel>
@@ -395,20 +402,13 @@ export function PeptidovkaRunPage({ mode }: { mode: PeptidovkaMode }) {
           <StructureView
             smiles={round.smiles}
             orientationDeg={round.orientationDeg}
+            peptideBackbone={round.peptideBackbone}
             monochrome={master}
             size={240}
             grow
             maxWidth={640}
             title={peptidovkaStrings.structureLabel}
             className="max-w-full !h-auto [&>svg]:h-auto [&>svg]:max-w-full"
-          />
-        </div>
-        <div className="flex justify-center pt-1">
-          <PeptideExportMenu
-            smiles={round.smiles}
-            orientationDeg={round.orientationDeg}
-            monochrome={master}
-            fileName={`peptid-${roundIndex}`}
           />
         </div>
       </div>

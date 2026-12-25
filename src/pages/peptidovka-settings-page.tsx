@@ -1,11 +1,16 @@
 import { useEffect, useMemo, useState } from "react"
 import { Link } from "react-router-dom"
 
+import {
+  formatPeptideWeight,
+  isPeptideWeightValid,
+  PeptidePoolWeightFields,
+  parsePeptideWeight,
+} from "@/components/peptidovka/peptide-pool-weight-fields"
 import { Button } from "@/components/ui/button"
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card"
 import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
-import { RichText } from "@/components/ui/rich-text"
 import { Skeleton } from "@/components/ui/skeleton"
 import { useToast } from "@/hooks/use-toast"
 import { cs } from "@/i18n/cs"
@@ -17,7 +22,7 @@ import {
 } from "@/lib/biomolecules-api"
 import { extractErrorMessage } from "@/lib/http"
 import { PEPTIDE_FAMILY_SLUGS, TRAIT, traitOf } from "@/lib/molecules"
-import { cn } from "@/lib/utils"
+import { defaultPeptidovkaWeight } from "@/lib/peptides/residues"
 import { useBiomoleculeDataLoaded, useBiomoleculeDataStore } from "@/stores/biomolecule-data-store"
 
 const peptidovkaStrings = cs.peptidovka
@@ -27,32 +32,6 @@ const LENGTH_MIN = 2
 const LENGTH_MAX = 20
 const SECONDS_MIN = 3
 const SECONDS_MAX = 120
-/** Weight input range. 1 = default odds, 0.5 = half as likely, 0 = off. */
-const WEIGHT_MIN = 0
-const WEIGHT_MAX = 1
-const DEFAULT_WEIGHT = 1
-
-/** Czech two-decimal readout of a weight: "1,00", "0,50", "0,25", "0". */
-function formatWeight(weight: number): string {
-  return weight === 0 ? "0" : weight.toFixed(2).replace(".", ",")
-}
-
-/** Decimal parse accepting either Czech comma or dot; blank/garbage is invalid. */
-function parseWeight(text: string): number | undefined {
-  const trimmed = text.trim()
-  if (!/^[+-]?(?:\d+(?:[.,]\d*)?|[.,]\d+)(?:e[+-]?\d+)?$/i.test(trimmed)) {
-    return undefined
-  }
-  const weight = Number(trimmed.replace(",", "."))
-  return Number.isFinite(weight) ? weight : undefined
-}
-
-function isWeightValid(weight: number | undefined): weight is number {
-  return (
-    weight !== undefined && Number.isFinite(weight) && weight >= WEIGHT_MIN && weight <= WEIGHT_MAX
-  )
-}
-
 interface ModeCardCopy {
   title: string
   description: string
@@ -89,6 +68,9 @@ function PeptidovkaModeSection({ settings, pool }: ModeSectionProps) {
   const [minLenText, setMinLenText] = useState(String(settings.minLen))
   const [maxLenText, setMaxLenText] = useState(String(settings.maxLen))
   const [secondsText, setSecondsText] = useState(String(settings.secondsPerAa))
+  const [backboneBendText, setBackboneBendText] = useState(
+    formatPeptideWeight(settings.backboneBend ?? 0),
+  )
   // Text drafts keep blank and half-typed values visible. A pool molecule
   // missing from the saved map starts at the default weight; only an
   // explicit zero switches it off. Stale slugs are not carried into the draft.
@@ -96,7 +78,9 @@ function PeptidovkaModeSection({ settings, pool }: ModeSectionProps) {
     Object.fromEntries(
       pool.map((molecule) => [
         molecule.slug,
-        formatWeight(settings.weights[molecule.slug] ?? DEFAULT_WEIGHT),
+        formatPeptideWeight(
+          settings.weights[molecule.slug] ?? defaultPeptidovkaWeight(molecule.slug),
+        ),
       ]),
     ),
   )
@@ -105,10 +89,13 @@ function PeptidovkaModeSection({ settings, pool }: ModeSectionProps) {
   const minLen = parseBound(minLenText)
   const maxLen = parseBound(maxLenText)
   const seconds = parseBound(secondsText)
+  const backboneBend = parsePeptideWeight(backboneBendText)
   const parsedWeights = new Map(
     pool.map((molecule) => [
       molecule.slug,
-      parseWeight(weightTexts[molecule.slug] ?? formatWeight(DEFAULT_WEIGHT)),
+      parsePeptideWeight(
+        weightTexts[molecule.slug] ?? formatPeptideWeight(defaultPeptidovkaWeight(molecule.slug)),
+      ),
     ]),
   )
 
@@ -118,24 +105,30 @@ function PeptidovkaModeSection({ settings, pool }: ModeSectionProps) {
     minLen >= LENGTH_MIN &&
     maxLen <= LENGTH_MAX &&
     maxLen >= minLen
-  const secondsValid = seconds !== undefined && seconds >= SECONDS_MIN && seconds <= SECONDS_MAX
-  const weightsValid = pool.every((molecule) => isWeightValid(parsedWeights.get(molecule.slug)))
+  const secondsValid =
+    seconds !== undefined && (seconds === 0 || (seconds >= SECONDS_MIN && seconds <= SECONDS_MAX))
+  const backboneBendValid = isPeptideWeightValid(backboneBend)
+  const weightsValid = pool.every((molecule) =>
+    isPeptideWeightValid(parsedWeights.get(molecule.slug)),
+  )
   // Count only valid positive weights that are still selectable (a molecule
   // may have been deleted or stripped of oneLetter since the settings save).
   const activeInPool = pool.filter((molecule) => {
     const weight = parsedWeights.get(molecule.slug)
-    return isWeightValid(weight) && weight > 0
+    return isPeptideWeightValid(weight) && weight > 0
   }).length
   const poolValid = activeInPool >= 2
   const invalidMessage = !lengthValid
     ? peptidovkaStrings.invalidLength
     : !secondsValid
       ? peptidovkaStrings.invalidSeconds
-      : !weightsValid
-        ? peptidovkaStrings.invalidWeight
-        : !poolValid
-          ? peptidovkaStrings.invalidPool
-          : null
+      : !backboneBendValid
+        ? peptidovkaStrings.invalidBackboneBend
+        : !weightsValid
+          ? peptidovkaStrings.invalidWeight
+          : !poolValid
+            ? peptidovkaStrings.invalidPool
+            : null
 
   const setWeightText = (slug: string, text: string) => {
     setWeightTexts((current) => ({ ...current, [slug]: text }))
@@ -148,7 +141,7 @@ function PeptidovkaModeSection({ settings, pool }: ModeSectionProps) {
     const postedWeights: Record<string, number> = {}
     for (const molecule of pool) {
       const weight = parsedWeights.get(molecule.slug)
-      if (!isWeightValid(weight)) return
+      if (!isPeptideWeightValid(weight)) return
       postedWeights[molecule.slug] = weight
     }
     setSaving(true)
@@ -157,6 +150,7 @@ function PeptidovkaModeSection({ settings, pool }: ModeSectionProps) {
         minLen,
         maxLen,
         secondsPerAa: seconds ?? 0,
+        backboneBend,
         weights: postedWeights,
       })
       toast({ title: peptidovkaStrings.settingsSaved, variant: "default" })
@@ -178,7 +172,7 @@ function PeptidovkaModeSection({ settings, pool }: ModeSectionProps) {
         <CardDescription>{copy.description}</CardDescription>
       </CardHeader>
       <CardContent className="space-y-5">
-        <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
+        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
           <div className="space-y-2">
             <Label htmlFor={`${settings.mode}-min-len`}>{peptidovkaStrings.minLenLabel}</Label>
             <Input
@@ -191,7 +185,7 @@ function PeptidovkaModeSection({ settings, pool }: ModeSectionProps) {
               value={minLenText}
               onChange={(event) => setMinLenText(event.target.value)}
               aria-invalid={!lengthValid}
-              className="max-w-[8rem] tabular-nums"
+              className="max-w-[8rem] font-mono tabular-nums"
             />
           </div>
           <div className="space-y-2">
@@ -206,7 +200,7 @@ function PeptidovkaModeSection({ settings, pool }: ModeSectionProps) {
               value={maxLenText}
               onChange={(event) => setMaxLenText(event.target.value)}
               aria-invalid={!lengthValid}
-              className="max-w-[8rem] tabular-nums"
+              className="max-w-[8rem] font-mono tabular-nums"
             />
           </div>
           <div className="space-y-2">
@@ -217,13 +211,33 @@ function PeptidovkaModeSection({ settings, pool }: ModeSectionProps) {
               id={`${settings.mode}-seconds`}
               type="number"
               inputMode="numeric"
-              min={SECONDS_MIN}
+              min={0}
               max={SECONDS_MAX}
               step={1}
               value={secondsText}
               onChange={(event) => setSecondsText(event.target.value)}
               aria-invalid={!secondsValid}
-              className="max-w-[8rem] tabular-nums"
+              className="max-w-[8rem] font-mono tabular-nums"
+            />
+          </div>
+          <div className="space-y-2">
+            <Label htmlFor={`${settings.mode}-backbone-bend`}>
+              {peptidovkaStrings.backboneBendLabel}
+            </Label>
+            <Input
+              id={`${settings.mode}-backbone-bend`}
+              type="text"
+              inputMode="decimal"
+              value={backboneBendText}
+              onChange={(event) => setBackboneBendText(event.target.value)}
+              onBlur={() => {
+                if (backboneBendValid) {
+                  setBackboneBendText(formatPeptideWeight(backboneBend))
+                }
+              }}
+              aria-invalid={!backboneBendValid}
+              autoComplete="off"
+              className="max-w-[8rem] font-mono tabular-nums"
             />
           </div>
         </div>
@@ -237,54 +251,13 @@ function PeptidovkaModeSection({ settings, pool }: ModeSectionProps) {
                 .replace("{total}", String(pool.length))}
             </p>
           </div>
-          <p className="text-xs text-muted-foreground">{peptidovkaStrings.poolHint}</p>
-          <div className="grid grid-cols-1 gap-x-4 md:grid-cols-2 xl:grid-cols-3">
-            {pool.map((molecule) => {
-              // The pool filter guarantees oneLetter; the badge column
-              // anchors each row so the inputs stay scannable.
-              const oneLetter = traitOf(molecule, TRAIT.oneLetter) ?? ""
-              const weightText = weightTexts[molecule.slug] ?? formatWeight(DEFAULT_WEIGHT)
-              const weight = parsedWeights.get(molecule.slug)
-              const weightValid = isWeightValid(weight)
-              const off = weight === 0
-              return (
-                <div
-                  key={molecule.id}
-                  className="flex items-center gap-3 rounded-[4px] px-1.5 py-1 transition-colors duration-150 hover:bg-muted/50"
-                >
-                  <span className="w-4 shrink-0 text-center font-mono text-xs text-muted-foreground">
-                    {oneLetter}
-                  </span>
-                  <span
-                    className={cn(
-                      "min-w-0 flex-1 truncate text-sm",
-                      off && "text-muted-foreground",
-                    )}
-                  >
-                    <RichText text={molecule.name} />
-                  </span>
-                  <Input
-                    id={`${settings.mode}-weight-${molecule.slug}`}
-                    type="text"
-                    inputMode="decimal"
-                    value={weightText}
-                    onChange={(event) => setWeightText(molecule.slug, event.target.value)}
-                    onBlur={() => {
-                      // Canonicalize only complete, in-range values. Invalid
-                      // text stays visible so it can be corrected, not coerced.
-                      if (weightValid && weight !== undefined) {
-                        setWeightText(molecule.slug, formatWeight(weight))
-                      }
-                    }}
-                    aria-label={molecule.name}
-                    aria-invalid={!weightValid}
-                    autoComplete="off"
-                    className="w-20 shrink-0 px-2 text-right font-mono tabular-nums"
-                  />
-                </div>
-              )
-            })}
-          </div>
+          <PeptidePoolWeightFields
+            idPrefix={settings.mode}
+            pool={pool}
+            weightTexts={weightTexts}
+            defaultWeight={defaultPeptidovkaWeight}
+            onWeightChange={setWeightText}
+          />
         </div>
 
         <div className="flex items-center gap-3 border-t pt-4">

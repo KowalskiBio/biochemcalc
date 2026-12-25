@@ -30,6 +30,14 @@ export function remainingTimeMs(availableTo: string, offsetMs: number, deviceNow
   return Date.parse(availableTo) - (deviceNow + offsetMs)
 }
 
+/** A personal budget may shorten the availability window, but never extend it. */
+export function peptidovkaTestCutoff(availableTo: string, deadlineAt?: string | null) {
+  const closesAtMs = Date.parse(availableTo)
+  const personalAtMs = deadlineAt ? Date.parse(deadlineAt) : Number.NaN
+  const isPersonal = Number.isFinite(personalAtMs) && personalAtMs <= closesAtMs
+  return { deadlineMs: isPersonal ? personalAtMs : closesAtMs, isPersonal }
+}
+
 /**
  * Margin for one run, from the time left when it opened. A late start submits
  * at the deadline itself (inside the server's 60 s grace), so opening a test in

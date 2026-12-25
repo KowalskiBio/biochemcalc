@@ -26,6 +26,7 @@ const test = {
   seed: 1,
   createdAt: "2026-01-01T00:00:00Z",
   assignedCodes: [],
+  audience: "all",
 } as PeptidovkaTest
 
 function attempt(
