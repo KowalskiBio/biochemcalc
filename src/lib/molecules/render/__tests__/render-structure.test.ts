@@ -52,6 +52,8 @@ const BROKEN_CHLOROPHYLL =
 const CHOLESTEROL =
   "C[C@H](CCCC(C)C)[C@H]1CC[C@@H]2[C@@]1(CC[C@H]3[C@H]2CC=C4[C@@]3(CC[C@@H](C4)O)C)C"
 const CHLOROPHYLL_PUBCHEM = String.raw`CCC1=C(C2=NC1=CC3=C(C4=C([N-]3)C(=C5[C@H]([C@@H](C(=N5)C=C6C(=C(C(=C2)[N-]6)C=C)C)C)CCC(=O)OC/C=C(\C)/CCC[C@H](C)CCC[C@H](C)CCCC(C)C)[C@H](C4=O)C(=O)OC)C)C.[Mg+2]`
+// PubChem CID 135398712, the depiction with the fused-ring hydroxyl.
+const PHEOPHYTIN = String.raw`CCC1=C(C2=NC1=CC3=C(C4=C([C@@H](C(=C5[C@H]([C@@H](C(=CC6=NC(=C2)C(=C6C)C=C)N5)C)CCC(=O)OC/C=C(\C)/CCC[C@H](C)CCC[C@H](C)CCCC(C)C)C4=N3)C(=O)OC)O)C)C`
 
 function render(
   smiles: string,
@@ -359,8 +361,8 @@ describe("Fischer projections", () => {
 
   it("raises letters onto their bond's vertical midline (optical offset used by everything else)", () => {
     const { svg } = render(OPEN_GLUCOSE)
-    // dy = −0.1 · font-size per letter class: cap letters get −1.60 at the
-    // 16 px base size, the subscript "2" gets −1.20 at its 12 px size – the
+    // dy = −0.1 · font-size per letter class: cap letters get −2.00 at the
+    // 20 px base size, the subscript "2" gets −1.40 at its 14 px size – the
     // ink's optical midpoint then lines up with the horizontal bond instead of
     // hanging slightly below it as plain `dominant-baseline: central` leaves it.
     const capLetters = Array.from(svg.querySelectorAll("text")).filter(
@@ -369,18 +371,35 @@ describe("Fischer projections", () => {
     expect(capLetters.length).toBeGreaterThan(0)
     for (const node of capLetters) {
       const dy = Number(node.getAttribute("dy"))
-      expect(Math.abs(dy + 1.6), "dy ≈ −0.1 × 16").toBeLessThan(0.001)
+      expect(Math.abs(dy + 2.0), "dy ≈ −0.1 × 20").toBeLessThan(0.001)
     }
     const subscript = Array.from(svg.querySelectorAll("text")).find(
       (node) => node.textContent === "2",
     )
-    expect(Math.abs(Number(subscript?.getAttribute("dy")) + 1.2)).toBeLessThan(0.001)
+    expect(Math.abs(Number(subscript?.getAttribute("dy")) + 1.4)).toBeLessThan(0.001)
   })
 
   it("suppresses the Fischer projection when fischer is false", () => {
     const { svg, recognized } = render(OPEN_GLUCOSE, { fischer: false })
     expect(recognized).toBe(false)
     expect(textsOf(svg)).not.toContain("CHO")
+  })
+
+  it("renders a sugar phosphate as Fischer and honors the fischer opt-out", () => {
+    const f6pDianion = "O=C(CO)[C@@H](O)[C@H](O)[C@H](O)COP(=O)([O-])[O-]"
+    const normal = render(f6pDianion)
+    expect(normal.recognized).toBe("fischer")
+    const texts = textsOf(normal.svg)
+    expect(texts).toContain("P")
+    expect(texts).not.toContain("CH2OPO3")
+    const phosphorus = Array.from(normal.svg.querySelectorAll("text")).find(
+      (node) => node.textContent === "P",
+    )
+    expect(phosphorus?.getAttribute("fill")).toBe(ATOM_COLOR_PHOSPHORUS)
+
+    const skeletal = render(f6pDianion, { fischer: false })
+    expect(skeletal.recognized).toBe(false)
+    expect(textsOf(skeletal.svg)).not.toContain("CH2OPO3")
   })
 
   it("renders an open-chain ketose with a real double bond, never '='", () => {
@@ -434,6 +453,30 @@ describe("renderStructure", () => {
     expect(bondGeometry(rotated.svg)).not.toEqual(bondGeometry(base.svg))
     expect(graphCounts(rotated.svg)).toEqual(graphCounts(base.svg))
   })
+
+  it.each([false, true])(
+    "keeps pheophytin's double bonds parallel when rotated (natural: %s)",
+    (natural) => {
+      const base = render(PHEOPHYTIN, { natural })
+      const rotated = render(PHEOPHYTIN, { natural, orientationDeg: 57 })
+      expect(bondGeometry(rotated.svg)).not.toEqual(bondGeometry(base.svg))
+      expect(graphCounts(rotated.svg)).toEqual(graphCounts(base.svg))
+
+      // These macrocycle bonds were serialized as stereo-unknown by V2000,
+      // turning the library's parallel strokes into crossed ones in quizzes.
+      for (const bond of [6, 13, 17, 21]) {
+        const strokes = [...rotated.svg.querySelectorAll(`path.bond-${bond}`)]
+        expect(strokes, `bond ${bond}`).toHaveLength(2)
+        const [a, b] = strokes.map((stroke) => {
+          const [x1, y1, x2, y2] = numericCoordinates(stroke.getAttribute("d") ?? "")
+          const length = Math.hypot(x2 - x1, y2 - y1)
+          return { x: (x2 - x1) / length, y: (y2 - y1) / length }
+        })
+        expect(Math.abs(a.x * b.y - a.y * b.x), `bond ${bond}`).toBeLessThan(0.06)
+      }
+      expectInsideCanvas(rotated.svg)
+    },
+  )
 
   it("mirrors a skeletal depiction", () => {
     const base = render(ALANINE)

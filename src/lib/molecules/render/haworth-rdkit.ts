@@ -92,6 +92,8 @@ export interface HaworthLayoutOptions {
   width?: number
   height?: number
   bondLength?: number
+  /** Rotate plain skeletal drawings only; projections stay canonical. */
+  orientationDeg?: number
   /**
    * Draw at a constant on-screen bond length instead of scaling the molecule
    * to fit `width` × `height`. Default false keeps the fixed-box preview.
@@ -107,6 +109,7 @@ interface ResolvedOptions {
   width: number
   height: number
   bondLength: number
+  orientationDeg: number
   natural: boolean
   haworth: boolean
   fischer: boolean
@@ -189,7 +192,10 @@ function readMolMetadata(mol: Mol): MolMetadata {
   )
   const chirality = new Map<number, string>()
   for (const [atomIdx, code] of representation?.cipCodes ?? []) {
-    if (code === "R" || code === "S") {
+    // Lowercase r/s are pseudoasymmetric centers (CIP rule 5 – the symmetric
+    // middle of meso alditols); the Fischer alditol path reads them, while
+    // the Haworth pass keeps its strict R/S contract.
+    if (code === "R" || code === "S" || code === "r" || code === "s") {
       chirality.set(atomIdx, code)
     }
   }
@@ -268,9 +274,19 @@ export function prepareStructureRender(
       return {
         recognized: false,
         svg: opts.natural
-          ? drawWithNaturalSize(mol, { bondLength: opts.bondLength, wedgeBonds: true })
+          ? drawWithNaturalSize(mol, {
+              bondLength: opts.bondLength,
+              wedgeBonds: true,
+              orientationDeg: opts.orientationDeg,
+            })
           : mol.get_svg_with_highlights(
-              drawDetailsJson({ width: opts.width, height: opts.height }),
+              drawDetailsJson({
+                width: opts.width,
+                height: opts.height,
+                ...(opts.orientationDeg === 0
+                  ? {}
+                  : { wedgeBonds: true, rotate: -opts.orientationDeg }),
+              }),
             ),
         molblock: getMolBlock(mol),
       }
@@ -505,6 +521,10 @@ export function restoreStereochemistry(molblock: string, desired: Map<number, st
   const updates = new Map<number, number>()
   const bonds = readMolblockBonds(molblock)
   for (const [atomIdx, code] of desired) {
+    if (code !== "R" && code !== "S") {
+      // Pseudoasymmetric labels never take part in the wedge repair.
+      continue
+    }
     if (actual.get(atomIdx) === code) {
       continue
     }
@@ -611,6 +631,7 @@ function resolveOptions(options: HaworthLayoutOptions): ResolvedOptions {
     width: options.width ?? DEFAULT_WIDTH,
     height: options.height ?? DEFAULT_HEIGHT,
     bondLength: options.bondLength ?? DEFAULT_BOND_LENGTH,
+    orientationDeg: options.orientationDeg ?? 0,
     natural: options.natural === true,
     haworth: options.haworth !== false,
     fischer: options.fischer !== false,

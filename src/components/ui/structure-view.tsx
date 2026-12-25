@@ -32,13 +32,19 @@ export interface StructureViewProps {
    * Default true.
    */
   fischer?: boolean
-  /** Square canvas side length in px. */
+  /** Canvas width in px; also its height unless `height` is supplied. */
   size?: number
+  /**
+   * Optional fixed canvas height in px for a rectangular depiction. Defaults
+   * to `size`, preserving the original square canvas for existing callers.
+   * Projections keep their natural viewBox and can be fitted with `className`.
+   */
+  height?: number
   /**
    * Adaptive sizing for single-molecule contexts (SMILES path only; a
    * projection already draws at its natural size). Default false keeps
-   * today's fixed `size` square – grids, previews and option lists stay
-   * uniform. When true, the element grows with the molecule's natural
+   * the fixed `size` × `height` canvas (square by default). When true, the
+   * element grows with the molecule's natural
    * bounds (1:1 bonds) up to `maxWidth` × 70%-of-viewport-height, and only
    * beyond the caps does the depiction shrink, uniformly. See
    * `computeDepictionBounds` for the exact semantics.
@@ -103,16 +109,22 @@ export interface StructureViewProps {
  * (`absolute inset-0` on the wrapper) keeps covering the drawing. The width
  * cap is `maxWidth` or the parent container's width at draw time (fallback
  * 640 px); the height cap is 70% of the viewport (fallback 560).
+ *
+ * `preferViewBox` (Fischer projections) measures the natural size from the
+ * padded viewBox instead of the ink bbox: the padding is part of the layout,
+ * so sizing the element to the ink box while keeping the padded viewBox
+ * would scale the whole projection back down inside its element.
  */
 function applyGrowBounds(
   wrapper: HTMLDivElement | null,
   svg: SVGSVGElement,
   size: number,
   maxWidth?: number,
+  preferViewBox = false,
 ): void {
   let vbw = 0
   let vbh = 0
-  if (typeof svg.getBBox === "function") {
+  if (!preferViewBox && typeof svg.getBBox === "function") {
     try {
       const box = svg.getBBox()
       vbw = box.width
@@ -195,6 +207,7 @@ export function StructureView(props: StructureViewProps) {
 function SmilesStructureView({
   smiles,
   size = 160,
+  height,
   orientationDeg = 0,
   mirror = false,
   theme,
@@ -215,6 +228,7 @@ function SmilesStructureView({
   const [hasError, setHasError] = useState(false)
   const appTheme = useThemeStore()
   const resolvedTheme = theme ?? appTheme
+  const canvasHeight = height ?? size
 
   useEffect(() => {
     let cancelled = false
@@ -244,20 +258,20 @@ function SmilesStructureView({
     svg.replaceChildren()
     setHasError(false)
 
-    // Re-anchor the element on the fixed square before every draw. React only
-    // writes the width/height attrs and style when the `size` PROP changes, so
+    // Re-anchor the element on the fixed canvas before every draw. React only
+    // writes the width/height attrs and style when those props change, so
     // without this a grown draw would leave the old dimensions behind.
     const wrapper = wrapperRef.current
     svg.setAttribute("width", String(size))
-    svg.setAttribute("height", String(size))
+    svg.setAttribute("height", String(canvasHeight))
     if (wrapper !== null) {
       wrapper.style.width = `${size}px`
-      wrapper.style.height = `${size}px`
+      wrapper.style.height = `${canvasHeight}px`
     }
 
     const rendered = renderStructure(smiles, {
       width: size,
-      height: size,
+      height: canvasHeight,
       orientationDeg,
       mirror,
       theme: resolvedTheme,
@@ -275,14 +289,19 @@ function SmilesStructureView({
       return
     }
 
-    svg.setAttribute("viewBox", rendered.svg.getAttribute("viewBox") ?? `0 0 ${size} ${size}`)
+    svg.setAttribute(
+      "viewBox",
+      rendered.svg.getAttribute("viewBox") ?? `0 0 ${size} ${canvasHeight}`,
+    )
     for (const child of Array.from(rendered.svg.childNodes)) {
       svg.appendChild(document.importNode(child, true))
     }
     onValidityChange?.(true)
     if (grow) {
       // Fully drawn (labels included): adaptive sizing can measure it.
-      applyGrowBounds(wrapper, svg, size, maxWidth)
+      // Fischer projections fill the square like every other depiction, but
+      // their natural measure is the padded viewBox (see applyGrowBounds).
+      applyGrowBounds(wrapper, svg, size, maxWidth, rendered.recognized === "fischer")
     }
     // onValidityChange is intentionally not a dependency: its identity can
     // change per parent render, and only real inputs should trigger a redraw.
@@ -290,6 +309,7 @@ function SmilesStructureView({
     ready,
     smiles,
     size,
+    canvasHeight,
     orientationDeg,
     mirror,
     resolvedTheme,
@@ -308,9 +328,9 @@ function SmilesStructureView({
       role="img"
       aria-label={title ?? smiles}
       className={cn("relative inline-block", className)}
-      style={{ width: size, height: size }}
+      style={{ width: size, height: canvasHeight }}
     >
-      <svg ref={svgRef} width={size} height={size} aria-hidden="true" />
+      <svg ref={svgRef} width={size} height={canvasHeight} aria-hidden="true" />
       {hasError && (
         <div className="absolute inset-0 flex items-center justify-center rounded-md border border-muted-foreground/40 border-dashed">
           <span className="font-mono text-muted-foreground text-xs">?</span>

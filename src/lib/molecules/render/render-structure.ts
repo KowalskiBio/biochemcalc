@@ -3,10 +3,8 @@
 // One call turns a SMILES string into a ready-to-inject SVG element:
 //   1. RDKit lays out and draws the molecule; recognised sugars take the
 //      canonical Haworth path from `haworth-rdkit.ts`.
-//   2. Optional orientation/mirror is applied to the 2D coordinates before the
-//      final draw: unrecognised molecules rotate + mirror, recognised ones only
-//      mirror (their canonical skeleton stays upright), matching the old
-//      legacy drawer component semantics.
+//   2. RDKit rotates plain skeletal drawings natively. Coordinate transforms
+//      handle mirrors; sugar projections stay in their canonical orientation.
 //   3. The markup is parsed, transplanted into a fresh host <svg>, themed, and
 //      decorated with the Haworth overlays (HO label flips, bold front edges)
 //      and the isolated-metal coordination passes.
@@ -104,10 +102,15 @@ export function renderStructure(
   options: RenderStructureOptions,
 ): RenderedStructure | null {
   const natural = options.natural === true
+  const orientationDeg = options.orientationDeg ?? 0
+  const mirror = options.mirror === true
   const prepared = prepareStructureRender(smiles, {
     width: options.width,
     height: options.height,
     bondLength: options.bondLength,
+    // A rotation-only request can draw the original molecule. Round-tripping
+    // through V2000 here would turn some macrocycle double bonds into crosses.
+    orientationDeg: mirror ? 0 : orientationDeg,
     natural,
     haworth: options.haworth,
     fischer: options.fischer,
@@ -119,8 +122,6 @@ export function renderStructure(
   let markup = prepared.svg
   let molblock = prepared.molblock
   const recognized = prepared.recognized
-  const orientationDeg = options.orientationDeg ?? 0
-  const mirror = options.mirror === true
 
   if (recognized === "haworth") {
     // RDKit treats molblock coordinates as y-up and flips them into the SVG's
@@ -167,8 +168,9 @@ export function renderStructure(
             natural,
           }) ?? prepared.svg
       }
-    } else if (orientationDeg !== 0 || mirror) {
-      const transformed = transformedMolblock(molblock, orientationDeg, mirror)
+    } else if (mirror) {
+      // Rotation alone is applied natively by RDKit (keeps double bonds intact).
+      const transformed = transformedMolblock(molblock, orientationDeg, true)
       if (transformed !== null) {
         molblock = transformed.molblock
         markup =

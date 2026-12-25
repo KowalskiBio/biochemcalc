@@ -1167,7 +1167,8 @@ export const cs = {
       haworthDisabledProjectionHint:
         "Haworthova projekce je pro tuto molekulu vypnutá; uložená projekce zůstává zachována.",
       fischerLabel: "Fischerova projekce",
-      fischerHint: "Detekovat otevřené řetězce sacharidů a kreslit je Fischerovou projekcí.",
+      fischerHint:
+        "Zobrazit otevřené formy sacharidů, cukerné alkoholy a fosfáty cukrů Fischerovou projekcí.",
       unsetOption: "Neuvedeno",
       requiredHint: "Název a struktura jsou povinné, vše ostatní je nepovinné.",
       saveMolecule: "Uložit molekulu",

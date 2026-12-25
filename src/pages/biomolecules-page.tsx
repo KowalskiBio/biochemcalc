@@ -1424,8 +1424,8 @@ function MoleculeFormDialog({
   const [sulfur, setSulfur] = useState(false)
   const [inDna, setInDna] = useState(false)
   const [inRna, setInRna] = useState(false)
-  const [haworth, setHaworth] = useState(true)
-  const [fischer, setFischer] = useState(true)
+  const [haworth, setHaworth] = useState(false)
+  const [fischer, setFischer] = useState(false)
   const [facts, setFacts] = useState("")
   const [saving, setSaving] = useState(false)
 
@@ -1454,8 +1454,10 @@ function MoleculeFormDialog({
     setSulfur(molecule ? traitOf(molecule, TRAIT.sulfur) === "true" : false)
     setInDna(molecule ? traitOf(molecule, TRAIT.inDna) === "true" : false)
     setInRna(molecule ? traitOf(molecule, TRAIT.inRna) === "true" : false)
-    setHaworth(molecule?.haworth ?? true)
-    setFischer(molecule?.fischer ?? true)
+    // New molecules start skeletal; older records without flags keep their
+    // existing rendering defaults when opened for editing.
+    setHaworth(molecule ? (molecule.haworth ?? true) : false)
+    setFischer(molecule ? (molecule.fischer ?? true) : false)
     setFacts(molecule ? moleculeFacts(molecule).join("\n") : "")
   }, [open, molecule, categoryId])
 

@@ -2,6 +2,11 @@ import { ArrowLeft, Flag } from "lucide-react"
 import { useEffect, useMemo, useReducer, useRef, useState } from "react"
 import { Link, Navigate, useParams, useSearchParams } from "react-router-dom"
 import { MissedQuestionReview } from "@/components/biomolecules/question-review"
+import {
+  QuizOptionGrid,
+  STRUCTURE_OPTION_BUTTON_CLASS,
+  StructureOption,
+} from "@/components/biomolecules/quiz-option-layout"
 import { BiomoleculeReportQuestionDialog } from "@/components/biomolecules/report-question-dialog"
 import {
   autopsyPairFor,
@@ -265,22 +270,12 @@ function OptionButton({
         "flex min-h-[44px] min-w-0 items-center justify-center rounded-[4px] border bg-card p-2 sm:p-3",
         "transition-colors duration-150",
         FOCUS_RING_CLASS,
+        option.display === "structure" && STRUCTURE_OPTION_BUTTON_CLASS,
         stateClass,
       )}
     >
       {option.display === "structure" ? (
-        <div aria-hidden="true">
-          {/* The same option carries smiles+orientationDeg as always;
-              a projection, when present, wins inside StructureView. */}
-          <StructureView
-            smiles={option.smiles ?? ""}
-            projection={option.projection}
-            haworth={option.haworth ?? true}
-            fischer={option.fischer ?? true}
-            orientationDeg={option.orientationDeg}
-            size={150}
-          />
-        </div>
+        <StructureOption option={option} />
       ) : (
         <span
           className={cn(
@@ -624,18 +619,23 @@ function QuestionScreen({
     answered && !wasCorrect && mode === "easy"
       ? autopsyPairFor(question, selectedOption, correctOption, molecules)
       : null
+  const hasStructureOptions = question.options.some((option) => option.display === "structure")
+  const wideStructureOptions = mode === "easy" && !autopsy && hasStructureOptions
+  const readingWidth = wideStructureOptions ? "mx-auto w-full max-w-2xl" : undefined
 
   return (
-    <div className="mx-auto w-full max-w-2xl space-y-6">
-      <div className="flex items-center justify-between gap-4">
+    <div
+      className={cn("mx-auto w-full space-y-6", wideStructureOptions ? "max-w-5xl" : "max-w-2xl")}
+    >
+      <div className={cn("flex items-center justify-between gap-4", readingWidth)}>
         <BackLink href={backHref} label={backLabel} />
         <span className="whitespace-nowrap font-mono tabular text-sm text-muted-foreground">
           {progressText}
         </span>
       </div>
-      <Progress value={progressPct} aria-label={progressText} className="h-1" />
+      <Progress value={progressPct} aria-label={progressText} className={cn("h-1", readingWidth)} />
 
-      <div className="relative space-y-2 py-2 text-center">
+      <div className={cn("relative space-y-2 py-2 text-center", readingWidth)}>
         <Button
           variant="ghost"
           size="icon"
@@ -669,16 +669,7 @@ function QuestionScreen({
           differenceColours={differenceColours}
         />
       ) : (
-        <div
-          className={cn(
-            "grid gap-3 sm:grid-cols-2",
-            // Structures sit two per row even on a phone: four stacked drawings
-            // would mean scrolling past every option.
-            question.options.some((option) => option.display === "structure")
-              ? "grid-cols-2"
-              : "grid-cols-1",
-          )}
-        >
+        <QuizOptionGrid structures={hasStructureOptions}>
           {question.options.map((option, i) => (
             <OptionButton
               key={option.key}
@@ -690,11 +681,14 @@ function QuestionScreen({
               onSelect={() => onSelect(option.key)}
             />
           ))}
-        </div>
+        </QuizOptionGrid>
       )}
 
       {answered && (
-        <div className="flex items-center justify-between gap-4" aria-live="polite">
+        <div
+          className={cn("flex items-center justify-between gap-4", readingWidth)}
+          aria-live="polite"
+        >
           <div className="space-y-0.5">
             <p
               className={cn("text-sm font-medium", wasCorrect ? "text-accent" : "text-destructive")}
